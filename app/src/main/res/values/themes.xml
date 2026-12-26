@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.MyTV" parent="android:Theme.Material.Light.NoActionBar" />
+    <style name="Theme.MyTV.Leanback" parent="android:Theme.Black.NoTitleBar.Fullscreen">
+        <!-- 启动窗口背景：系统在 Compose 首帧渲染前先绘制「深色底 + 居中 Logo」，避免电视端纯黑屏 -->
+        <item name="android:windowBackground">@drawable/splash_background</item>
+    </style>
+</resources>

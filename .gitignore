@@ -1,0 +1,36 @@
+*.iml
+.gradle
+/local.properties
+/.idea/caches
+/.idea/libraries
+/.idea/modules.xml
+/.idea/workspace.xml
+/.idea/navEditor.xml
+/.idea/assetWizardSettings.xml
+/.idea/deploymentTargetDropDown.xml
+/.idea/git_toolbox_prj.xml
+/.idea/deploymentTargetSelector.xml
+/.idea/GrepConsole.xml
+/.idea/material_theme_project_new.xml
+/.idea/other.xml
+.DS_Store
+/build
+/captures
+.externalNativeBuild
+.cxx
+local.properties
+key.properties
+*.jks
+*.log
+# 本机调试残留（uiautomator dump、按键日志、电视截图、含 PIN 的 applog）
+/applog.json
+/ui.xml
+/getevent.txt
+/keylog.txt
+/*.png
+/screenshots/mm_reward_qrcode.png
+# IDE 与本地 AI 工具缓存（含本机路径与工作日志，不进入公开仓库）
+/.idea/
+/.trae/
+/.workbuddy/
+/.cursorrules

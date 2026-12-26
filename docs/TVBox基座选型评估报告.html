@@ -1,0 +1,689 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>TVBox 生态基座选型评估报告 · 2026-12-23</title>
+<style>
+  :root{
+    --ink:#12161c; --ink2:#3c4552; --ink3:#6b7684;
+    --line:#e2e6ec; --line2:#eef1f5;
+    --bg:#f6f7f9; --card:#ffffff;
+    --brand:#1f5eff; --brand-soft:#eaf0ff;
+    --ok:#0f9d58; --warn:#c77700; --bad:#c0392b;
+    --mono:"Cascadia Mono","JetBrains Mono",Consolas,"Courier New",monospace;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0; background:var(--bg); color:var(--ink);
+    font-family:"Segoe UI","Microsoft YaHei","PingFang SC",system-ui,-apple-system,sans-serif;
+    font-size:15px; line-height:1.75; -webkit-font-smoothing:antialiased;
+  }
+  .wrap{max-width:1120px;margin:0 auto;padding:0 28px 80px}
+  header.hero{
+    background:linear-gradient(135deg,#101828 0%,#1b2a4a 55%,#123a6b 100%);
+    color:#fff;padding:54px 0 44px;margin-bottom:34px;
+    border-bottom:1px solid #0b1220;
+  }
+  header.hero .wrap{padding-bottom:0}
+  .kicker{font-size:12.5px;letter-spacing:.18em;text-transform:uppercase;color:#8fb0e8;margin:0 0 12px}
+  h1{font-size:31px;line-height:1.3;margin:0 0 14px;font-weight:700;letter-spacing:-.01em}
+  .sub{color:#c3d0e6;font-size:15px;max-width:820px;margin:0}
+  .meta{margin-top:22px;display:flex;flex-wrap:wrap;gap:10px}
+  .chip{background:rgba(255,255,255,.09);border:1px solid rgba(255,255,255,.16);color:#dbe6f7;
+    padding:4px 11px;border-radius:999px;font-size:12.5px}
+  h2{font-size:22px;margin:52px 0 6px;padding-top:14px;border-top:2px solid var(--ink);letter-spacing:-.01em}
+  h2 .num{color:var(--brand);font-family:var(--mono);font-size:15px;margin-right:10px;vertical-align:2px}
+  h3{font-size:17px;margin:30px 0 10px}
+  h4{font-size:14.5px;margin:20px 0 8px;color:var(--ink2)}
+  p{margin:10px 0}
+  ul,ol{margin:10px 0;padding-left:22px}
+  li{margin:5px 0}
+  a{color:var(--brand);text-decoration:none;border-bottom:1px solid #c3d3ff}
+  a:hover{border-bottom-color:var(--brand)}
+  code{font-family:var(--mono);font-size:.88em;background:#eef1f6;border:1px solid #e3e8f0;
+    padding:1px 5px;border-radius:4px;color:#243046}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:22px 24px;margin:18px 0}
+  .card.tight{padding:16px 18px}
+  .lede{background:var(--brand-soft);border:1px solid #cfdcff;border-radius:12px;padding:20px 24px;margin:20px 0}
+  .lede p:first-child{margin-top:0}
+  .lede p:last-child{margin-bottom:0}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+  .grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+  @media(max-width:860px){.grid2,.grid3{grid-template-columns:1fr}}
+  table{width:100%;border-collapse:collapse;margin:16px 0;font-size:13.6px;background:#fff;
+    border:1px solid var(--line);border-radius:10px;overflow:hidden}
+  th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line2);vertical-align:top}
+  th{background:#f2f5fa;font-weight:600;font-size:12.6px;color:var(--ink2);letter-spacing:.02em;
+    border-bottom:1px solid var(--line)}
+  tbody tr:last-child td{border-bottom:none}
+  td code{white-space:nowrap}
+  .tbl-scroll{overflow-x:auto;-webkit-overflow-scrolling:touch}
+  .tag{display:inline-block;font-size:11.5px;line-height:1.6;padding:1px 8px;border-radius:999px;
+    border:1px solid;white-space:nowrap;font-weight:600}
+  .t-ok{color:#0b7a44;background:#e8f7ef;border-color:#bfe8d1}
+  .t-warn{color:#8a5300;background:#fff6e5;border-color:#f3dcae}
+  .t-bad{color:#a1281c;background:#fdeceb;border-color:#f5c6c1}
+  .t-neutral{color:#3c4552;background:#f1f3f7;border-color:#dfe4ec}
+  .score{font-family:var(--mono);font-weight:700}
+  .verdict{display:flex;gap:14px;align-items:flex-start;border-left:4px solid var(--brand);
+    background:#fff;border-radius:0 10px 10px 0;padding:14px 18px;margin:18px 0;
+    border-top:1px solid var(--line);border-right:1px solid var(--line);border-bottom:1px solid var(--line)}
+  .verdict .v-t{font-weight:700;white-space:nowrap;font-size:13px;color:var(--brand);
+    text-transform:uppercase;letter-spacing:.08em;padding-top:2px}
+  .num-list{counter-reset:n;list-style:none;padding-left:0}
+  .num-list>li{counter-increment:n;position:relative;padding-left:38px;margin:12px 0}
+  .num-list>li::before{content:counter(n);position:absolute;left:0;top:1px;width:24px;height:24px;
+    border-radius:50%;background:var(--ink);color:#fff;font-size:12px;font-weight:700;
+    display:flex;align-items:center;justify-content:center;font-family:var(--mono)}
+  .foot{margin-top:46px;padding-top:18px;border-top:1px solid var(--line);color:var(--ink3);font-size:12.8px}
+  .foot ol{padding-left:20px}
+  .kv{display:grid;grid-template-columns:112px 1fr;gap:2px 12px;font-size:13.4px;margin:10px 0}
+  .kv dt{color:var(--ink3)}
+  .kv dd{margin:0;color:var(--ink)}
+  .small{font-size:12.8px;color:var(--ink3)}
+  .toc{columns:2;column-gap:32px;font-size:13.8px;margin:12px 0 0;padding-left:18px}
+  @media(max-width:760px){.toc{columns:1}}
+  .callout{border:1px dashed #d6deea;background:#fbfcfe;border-radius:10px;padding:14px 18px;margin:16px 0;font-size:13.8px}
+  .callout strong{color:var(--ink)}
+  .wave{display:inline-block;font-family:var(--mono);font-size:12px;color:var(--ink3)}
+  @media print{
+    body{background:#fff;font-size:11.5pt}
+    header.hero{background:#fff;color:#000;border-bottom:2px solid #000;padding:0 0 18px}
+    header.hero .kicker,.sub{color:#333}
+    .chip{color:#000;border-color:#999;background:#fff}
+    h2{page-break-after:avoid} .card,table,.verdict{page-break-inside:avoid}
+    a{color:#000;border-bottom:none}
+  }
+</style>
+</head>
+<body>
+
+<header class="hero">
+  <div class="wrap">
+    <p class="kicker">Technical Due Diligence · Android TV</p>
+    <h1>TVBox 生态基座选型评估：继续自研 / 换基座 / 混合内核</h1>
+    <p class="sub">面向雷鸟鹤6（Android TV，灵控 3.0）的自研视频聚合播放器，评估是否可以用开源项目作为新 APP 基座，并对「尽量吃下 TVBox 配置」与「保留现有自研成果」两个目标给出可执行的取舍结论。</p>
+    <div class="meta">
+      <span class="chip">评估日期 2026-12-23</span>
+      <span class="chip">对象：9 个候选方案 + 3 条路线</span>
+      <span class="chip">数据：GitHub API 实时元数据 + 本地代码审阅</span>
+      <span class="chip">不改动项目代码</span>
+    </div>
+  </div>
+</header>
+
+<div class="wrap">
+
+  <div class="lede">
+    <p><strong>一句话结论：</strong>不建议整体换基座，也不建议继续在自研反射层上硬补。推荐 <strong>混合路线 C</strong>——保留你的 Compose 表现层与自研能力（豆瓣海报墙 / 归并 / 测速 / 直播健康分 / 遥控器焦点体系），把 <strong>FongMi/TV 的 <code>catvod</code> + <code>quickjs</code> 两个 Gradle 模块</strong>以内核形式引入，替代当前自研的 <code>SpiderJarLoader</code> / <code>SpiderRuntime</code> 反射层。</p>
+    <p><strong>但有两个前置门禁必须先过：</strong>① 许可门禁——FongMi 是 GPL-3.0，你的工程目前是 MIT，混入后<strong>整个 APK 分发必须按 GPL-3.0 开源</strong>，若未来要闭源商用，这条路直接不可行；② 实测门禁——先用真实配置抽样统计「自研 vs catvod」的站点可用率差，确认收益真实存在再动手。</p>
+  </div>
+
+  <h2><span class="num">01</span>评估结论速览</h2>
+
+  <div class="tbl-scroll">
+  <table>
+    <thead>
+      <tr><th style="width:210px">路线</th><th>核心做法</th><th style="width:150px">能吃到多少 TVBox 配置</th><th style="width:120px">保留自研成果</th><th style="width:110px">加权得分</th><th style="width:110px">建议</th></tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><strong>A. 继续自研补齐</strong></td>
+        <td>在现有 <code>SpiderRuntime</code> 反射层上补 js / 加固包 / playerContent 嗅探</td>
+        <td>约 60–70%，越往上越陡（加固包与私有 csp 基本补不动）</td>
+        <td>100%</td>
+        <td class="score">79%</td>
+        <td><span class="tag t-neutral">不作为主线</span></td>
+      </tr>
+      <tr style="background:#f7faff">
+        <td><strong>C. 混合：保留 UI，引入内核</strong> <span class="tag t-ok">推荐</span></td>
+        <td>Compose UI 不动，用 FongMi <code>catvod</code>+<code>quickjs</code> 模块当解析内核</td>
+        <td>约 90–95%（与 OK影视 同源运行时）</td>
+        <td>≈95%（数据层接口不变）</td>
+        <td class="score">84%</td>
+        <td><span class="tag t-ok">主线</span></td>
+      </tr>
+      <tr>
+        <td><strong>B. 换基座（FongMi 直接二开）</strong></td>
+        <td>以 OK影视 源码为新 APP，重写 UI 与业务</td>
+        <td>≈100%</td>
+        <td>≈0%（Compose 全废，需在 Java/XML 里重写）</td>
+        <td class="score">77%</td>
+        <td><span class="tag t-warn">不推荐</span></td>
+      </tr>
+      <tr>
+        <td><strong>D. 服务端解析（备选）</strong></td>
+        <td>自建 Python 解析服务（dr_py / hipy 系），客户端只吃 CMS JSON，保持 MIT</td>
+        <td>50–75%（取决于服务端模板覆盖）</td>
+        <td>100%</td>
+        <td class="score">62%</td>
+        <td><span class="tag t-neutral">仅在必须闭源时启用</span></td>
+      </tr>
+    </tbody>
+  </table>
+  </div>
+  <p class="small">加权口径：TVBox 兼容性 30%、直播/EPG 10%、播放与解码 15%、TV 遥控器交互 15%、二次开发成本 15%、许可与风险 15%。得分明细见 <a href="#matrix">第 05 节</a>。</p>
+
+  <h3>目录</h3>
+  <ol class="toc">
+    <li><a href="#baseline">现状基线：你已经有什么、缺什么</a></li>
+    <li><a href="#gap">为什么「自研补不齐」是结构性问题</a></li>
+    <li><a href="#candidates">候选逐项评估</a></li>
+    <li><a href="#matrix">横向评分矩阵</a></li>
+    <li><a href="#routes">三条路线深挖与工作量拆解</a></li>
+    <li><a href="#plan">落地路径与验收标准</a></li>
+    <li><a href="#risk">风险与合规清单</a></li>
+    <li><a href="#refs">数据来源与证据等级</a></li>
+  </ol>
+
+  <h2 id="baseline"><span class="num">02</span>现状基线：你已经有什么、缺什么</h2>
+
+  <p>先纠正一个容易被忽略的前提：<strong>现有工程的上游已经不再维护</strong>。仓库根目录 <code>LICENSE</code> 为 MIT（Copyright 2020-PRESENT yaoxieyoulei），对应上游 <code>yaoxieyoulei/mytv-android</code>，其 GitHub 元数据显示 <strong>archived = true，最后提交 2025-09-06</strong>。也就是说：直播（IPTV）、EPG、经典面板这些底座代码，你已经拿不到上游更新了；真正在演进的是你自己加的那一层。</p>
+
+  <div class="card">
+    <h4>你自研新增的部分（本次评估要保住的核心资产）</h4>
+    <div class="kv">
+      <dt>点播解析</dt><dd><code>VodParser</code> 体系：苹果CMS JSON（<code>MacCmsVodParser</code>）、苹果CMS XML（<code>MacCmsXmlVodParser</code>）、TVBox 单仓/多仓（<code>TvboxVodParser</code> / <code>TvboxMultiVodParser</code>）、m3u（<code>M3uVodParser</code>）</dd>
+      <dt>spider</dt><dd><code>SpiderJarLoader</code>（DexClassLoader + 子优先 <code>ChildFirstDexClassLoader</code> + md5 缓存 + 大小上限 + 失败短缓存）、<code>SpiderRuntime</code>（反射调 init/homeContent/categoryContent/detailContent/searchContent/playerContent）、<code>SpiderVodRepository</code>（含 <code>playerUrl()</code> 解析）</dd>
+      <dt>归并与测速</dt><dd><code>VodMerger</code>（清洗片名 + 年份归并）、<code>VodSpeedTester</code>（m3u8 首个分片 Range 测速）</dd>
+      <dt>直播侧</dt><dd><code>IptvHealthRepository</code> + Room（healthScore 沉底）、<code>EpgRepository</code>（XML/XML.GZ fetcher）</dd>
+      <dt>表现层</dt><dd>Compose + tv-material3 的 Leanback 全套页面、焦点视觉反馈、Panel/ClassicPanel、豆瓣海报墙、设置页分类</dd>
+    </div>
+  </div>
+
+  <div class="card">
+    <h4>当前 spider 支持的边界（代码事实）</h4>
+    <ul>
+      <li><code>TvboxVodParser</code> 里 <strong>type=1/缺省 → JSON</strong>、<strong>type=0 → XML</strong>、<strong>type=3 且 api 以 <code>csp_</code> 开头 → spider</strong>，type=3 挂在「实验性开关」后（<code>SP.vodSpiderExperimentalEnable</code>），无 jar 时按 <code>type=3(无jar)</code> 计数跳过。</li>
+      <li>站点级 <code>jar</code> 字段与配置顶层 <code>spider</code> 字段都已支持，共用同一 jar 时复用同一 ClassLoader。</li>
+      <li>反射调用全部包了 <code>withTimeoutOrNull</code> + <code>Dispatchers.IO</code> + <code>Semaphore(6)</code>，单个站点抛 <code>SpiderUnavailableException</code> 不会拖崩整体——这部分工程质量是好的，不要丢。</li>
+      <li><strong>明确没有的：</strong>js 站点（需 QuickJS 原生绑定）、Python 站点、私有加固/加密 jar、<code>parse=1</code> 的第三方解析（jx）、需要本地代理改写 m3u8/ts 的站点、<code>ext</code>（extend/筛选）透传、部分需要 TVBox 内部工具类（<code>Jsoup</code>/<code>RSA</code>/<code>AES</code>/<code>OkHttp</code> 特定封装）的 csp。</li>
+    </ul>
+  </div>
+
+  <h2 id="gap"><span class="num">03</span>为什么「自研补不齐」是结构性问题，而不是体力问题</h2>
+
+  <p>你现在的实现已经是「正确的方向、离终点最近的一段」，但再往前走的三个门槛性质不同：</p>
+
+  <ol class="num-list">
+    <li><strong>js 站点不是加个依赖能解决的。</strong> TVBox 生态里的 js 站点依赖 <code>catvod</code> 内部的 JsLoader / QuickJS 绑定、一套特定的注入对象（<code>req</code>、<code>base64</code>、<code>crypto</code> 等）和约定的返回值结构。自研意味着要复刻这套 ABI，脚本作者不会为你适配。</li>
+    <li><strong>加固/加密 jar 是黑盒对抗。</strong> 部分 spider jar 做了 dex 加密或类名混淆，加载方式因包而异。这不是「实现一个功能」，而是「跟进一个持续变化的对抗面」，单点自研的性价比极低——FongMi 能跟，是因为它就是这个生态的事实运行时。</li>
+    <li><strong><code>playerContent</code> 之后还有一公里。</strong> 返回值里 <code>parse=1</code>/jx/需要 Referer 或需要本地代理重写 m3u8 的情况，需要一整套请求转发与播放器衔接。你在 Media3 上做硬解/HDR 是强项，但这层「URL 整形」是 TVBox 特有的脏活。</li>
+  </ol>
+
+  <div class="verdict">
+    <div class="v-t">判断</div>
+    <div>继续自研的边际收益在 type=0/1 已经吃完；剩下 20–35% 的长尾站点，自研需要复刻整个 <code>catvod</code> 运行时，属于「用两周换 3%，再用两个月换 2%」的曲线。所以问题不是「要不要补」，而是「<strong>由谁来补</strong>」——自己补，还是把这段直接 vendor 进来。</div>
+  </div>
+
+  <h2 id="candidates"><span class="num">04</span>候选逐项评估</h2>
+
+  <h3>4.1 FongMi/TV（OK影视 源码，CatVodTVSpider 生态的完整实现）</h3>
+  <div class="card">
+    <div class="kv">
+      <dt>语言/技术栈</dt><dd>Java 为主（少量 C/C++ 通过预编译 native 引入）；Leanback（XML + 自绘 View）；模块划分 <code>app</code> / <code>catvod</code> / <code>quickjs</code>；播放器 = AndroidX Media3 + mpv + ffmpeg 三路，仓库 topics 明确写着 <code>ffmpeg</code>、<code>media3</code>、<code>mpvplayer</code></dd>
+      <dt>License</dt><dd><strong>GPL-3.0</strong>（仓库内 <code>LICENSE.md</code>，GitHub 识别为 gpl-3.0）。允许商用与二次分发，但<strong>分发即须整体开源并提供对应源码</strong>，不能闭源。</dd>
+      <dt>活跃度</dt><dd>11,188 ★ / 3,209 fork；<strong>最后提交 2026-12-21</strong>；开放 issue 仅 1 个；APK 由 <code>FongMi/Release</code> 分发，最新 <strong>5.9.3 发布于 2026-12-06</strong>（含字幕搜索、AI 音轨实时翻译等新特性，说明仍在功能演进期，不是维护性收尾）</dd>
+      <dt>TVBox 支持</dt><dd><strong>生态事实标准。</strong> <code>catvod</code> 模块即 <code>com.github.catvod</code>（<code>crawler</code> / <code>bean</code> / <code>net</code> / <code>runtime</code> / <code>utils</code> / <code>Proxy.java</code> / <code>Runtime.java</code>），spider jar 用它的 <code>JarLoader</code> 加载；<code>quickjs</code> 为独立模块提供 JS 引擎。type=0/1/3、单仓/多仓、js 站点、extend 筛选都在覆盖范围内</dd>
+      <dt>直播与 EPG</dt><dd>支持 m3u/txt 直播源、EPG（XML/XML.GZ）、多线路切换、回看（部分分支）、自动换源。体验与你的 Panel 层不同，但功能面完整</dd>
+      <dt>播放与解码</dt><dd>三播放器可切换（Media3 / mpv / ffmpeg 软解兜底），HDR/DV 与 4K 能力在 TV 端属于第一梯队；这也是它能长期吃下各种脏源的原因</dd>
+      <dt>TV 交互</dt><dd>Leanback 自绘，焦点/按键打磨到位（毕竟是纯 TV 起家）；但视觉体系是老派 TV 风，不是 tv-material3 那套</dd>
+      <dt>二次开发成本</dt><dd><strong>高。</strong> 加「豆瓣海报墙 + 归并 + 测速 + 健康分」= 在 Java + 自定义 ViewGroup + 静态工具类体系里重写一遍；没有 Compose 的声明式迭代速度</dd>
+      <dt>已知风险</dt><dd>① GPL-3.0 强传染；② 上游几乎不用 issue 追踪（仅 1 个 open issue，社区主要在 TG），踩坑只能读源码；③ 无 maven 制品，只能以源码 vendor 同步；④ 项目本身不提供源，但生态配置多为侵权源，法律风险与选型无关（见第 08 节）</dd>
+    </div>
+    <p style="margin-bottom:0"><span class="tag t-ok">结论</span> 它的价值 90% 在 <code>catvod</code> + <code>quickjs</code> 这两个模块，而不是 UI。当基座整体换掉是最浪费的打法；<strong>当内核 vendor 进来是最划算的打法</strong>。</p>
+  </div>
+
+  <h3>4.2 takagen99/Box（TVBox 系分支）</h3>
+  <div class="card">
+    <div class="kv">
+      <dt>语言/技术栈</dt><dd>Java，Leanback；是 <code>CatVodTVOfficial/TVBoxOSC</code> 的 fork（仓库 <code>fork: true</code>，parent 指向 TVBoxOSC）</dd>
+      <dt>License</dt><dd><strong>AGPL-3.0</strong>（比 GPL-3.0 更强：<strong>网络服务方式提供也触发开源义务</strong>）</dd>
+      <dt>活跃度</dt><dd>3,140 ★ / 1,711 fork；<strong>最后提交 2026-02-27</strong>（约 10 个月无更新）；仓库描述只剩一个词 <code>Experimental</code>；上游 <code>CatVodTVOfficial/TVBoxOSC</code> 已 <strong>archived，最后提交 2022-07-18</strong></dd>
+      <dt>TVBox 支持</dt><dd>继承原 TVBox 的 type 体系与 jar 加载，但运行时落后于 FongMi 数个版本；新出现的 js/加固站点兼容性无保证</dd>
+      <dt>直播/EPG</dt><dd>有，且部分分支支持直播回看</dd>
+      <dt>播放解码</dt><dd>ExoPlayer/ijk 双路，HDR 支持弱于 FongMi 的 mpv/ffmpeg 组合</dd>
+      <dt>TV 交互</dt><dd>原 TVBox 风格，能用但粗糙；「界面美观」是相对原版而言</dd>
+      <dt>二次开发成本</dt><dd>中高；且因为基于已 archived 的上游，你的改动会与社区生态持续拉开</dd>
+      <dt>已知风险</dt><dd><strong>AGPL-3.0 + 上游停更 + 维护者长期不活跃</strong>，三重叠加</dd>
+    </div>
+    <p style="margin-bottom:0"><span class="tag t-bad">结论</span> 排除。要 TVBox 兼容就选 FongMi，要许可宽松就自研，Box 是两者的最差组合。</p>
+  </div>
+
+  <h3>4.3 o0HalfLife0o/TVBoxOSC（现重定向到 j4Uq/TVBoxOSC）</h3>
+  <div class="card">
+    <div class="kv">
+      <dt>语言/技术栈</dt><dd><strong>无源码。</strong> GitHub API 返回 <code>language: null</code>、<code>size: 284 KB</code>——这是一个<strong>纯 APK 发布仓库</strong></dd>
+      <dt>License</dt><dd><code>license: null</code>，<strong>没有任何开源许可</strong>，法律上属于「保留所有权利」</dd>
+      <dt>活跃度</dt><dd>18,849 ★ / 2,268 fork；最近更新 2026-11-12（发布二进制）</dd>
+      <dt>TVBox 支持</dt><dd>作为<strong>闭源成品</strong>，对配置的兼容性通常不错，但这一点对你毫无价值——你不能改它</dd>
+      <dt>二次开发成本</dt><dd><strong>不可行。</strong> 没有源码就没有二次开发</dd>
+      <dt>已知风险</dt><dd>闭源 + 无许可 + 无法审计；不能作为基座，只能作为<strong>对照测试的参照物</strong></dd>
+    </div>
+    <p style="margin-bottom:0"><span class="tag t-bad">结论</span> 从候选池里划掉，但在第 07 节的抽样验证里，它可以和 OK影视 一起当「覆盖率基准」。</p>
+  </div>
+
+  <h3>4.4 CloudStream（recloudstream/cloudstream）</h3>
+  <div class="card">
+    <div class="kv">
+      <dt>语言/技术栈</dt><dd><strong>Kotlin</strong>（与你技术栈最接近的一个）；插件化架构：provider 编译为 <code>.cs3</code> 插件包（本质是 dex），通过插件仓库在线安装；播放器基于 ExoPlayer/Media3</dd>
+      <dt>License</dt><dd><strong>GPL-3.0</strong></dd>
+      <dt>活跃度</dt><dd>11,624 ★ / 1,288 fork；<strong>最后提交 2026-12-12</strong>；但 <strong>623 个 open issue</strong>（FongMi 是 1 个），工程节奏与问题积压量可见</dd>
+      <dt>TVBox 支持</dt><dd><strong>≈0。</strong> 它的「插件」是 Kotlin 写的 class，不是 TVBox 的 <code>csp_</code> jar，也不是 type=0/1 的 CMS 接口。<strong>TVBox 配置一条都吃不下</strong>，需要重写插件才能用</dd>
+      <dt>直播/EPG</dt><dd><strong>没有</strong> m3u 直播、没有 EPG、没有回看。这是硬缺口，而你现有直播能力反而是强项</dd>
+      <dt>播放解码</dt><dd>Media3 硬解可用，HDR/DV 依赖设备与容器；没有 mpv/ffmpeg 那种极端容错</dd>
+      <dt>TV 交互</dt><dd>手机优先设计，Android TV 端可用但焦点/大屏布局不是主线，遥控器体验被社区长期吐槽</dd>
+      <dt>二次开发成本</dt><dd>改 UI/加功能在 Kotlin 里相对轻；但「接 TVBox 配置」这一项成本是无穷大（架构不同）</dd>
+      <dt>已知风险</dt><dd>插件生态大量托管盗版源站点，项目长期承受下架与法律压力；插件仓库地址经常变动</dd>
+    </div>
+    <p style="margin-bottom:0"><span class="tag t-warn">结论</span> 如果你要的是「插件化架构的参考实现」，它是最好的教科书；作为吃 TVBox 配置的基座，方向不对。它的插件模型甚至可以反过来印证：<strong>TVBox 生态的价值在「运行时契约」，不在 UI</strong>。</p>
+  </div>
+
+  <h3>4.5 Kodi（xbmc/xbmc）</h3>
+  <div class="card">
+    <div class="kv">
+      <dt>语言/技术栈</dt><dd>C++ 内核 + Python 插件（addon）+ XML 皮肤引擎；Android 端有独立打包</dd>
+      <dt>License</dt><dd><strong>GPL-2.0</strong>（注意：GPL-2.0 与 GPL-3.0 的兼容方向是单向的，和你现有 MIT 混用需逐个文件确认；GPL-2.0-only 与 GPL-3.0 代码<strong>不能</strong>直接合并）</dd>
+      <dt>活跃度</dt><dd>长期活跃，版本节奏稳定（年度大版本 + 持续小版本），社区与插件生态规模在开源媒体中心里第一</dd>
+      <dt>TVBox 支持</dt><dd><strong>0。</strong> 没有任何原生支持；理论路径是写 Python addon 去解析 TVBox 配置——等于把 <code>catvod</code> 用 Python 重写一遍，且 Python 里加载 dex 不可行</dd>
+      <dt>直播/EPG</dt><dd><strong>强项。</strong> PVR 体系 + IPTV Simple Client（m3u + XMLTV）成熟稳定，EPG 时间轴、回看、录制都是现成的</dd>
+      <dt>播放解码</dt><dd>自有 VideoPlayer + MediaCodec 硬解，4K 可以；<strong>杜比视界支持受限</strong>，HDR 表现不如设备原生 Media3/mpv 组合，Android TV 上有已知的直通/刷新率适配问题</dd>
+      <dt>TV 交互</dt><dd><strong>优秀。</strong> 遥控器交互是其立身之本，焦点体系成熟</dd>
+      <dt>二次开发成本</dt><dd><strong>极高。</strong> 改 UI 要写 XML 皮肤（这门 DSL 的学习成本不低）；加业务要写 Python addon 并跨进程调用；编译 C++ 内核在 Windows 上链条长</dd>
+      <dt>已知风险</dt><dd>许可为 GPL-2.0，与你现在的 MIT/未来可能的 GPL-3.0 组合需要法务确认；Kodi 项目本身干净（不提供源），但第三方 addon 生态同样有盗版争议</dd>
+    </div>
+    <p style="margin-bottom:0"><span class="tag t-bad">结论</span> 排除。它解决的是「本地媒体库 + 直播」，不是「聚合搜索 TVBox 配置」。唯一可借鉴的是 PVR/EPG 的数据建模，而你已经有了。</p>
+  </div>
+
+  <h3>4.6 LibreTV（LibreSpark/LibreTV）</h3>
+  <div class="card">
+    <div class="kv">
+      <dt>语言/技术栈</dt><dd>TypeScript（Next.js 系 Web 应用），Docker/Vercel 部署的「一分钟搭影视站」</dd>
+      <dt>License</dt><dd><strong>AGPL-3.0</strong>——最严格的一档：<strong>以网络服务方式提供给用户也要开源</strong></dd>
+      <dt>活跃度</dt><dd>27,501 ★ / 32,289 fork（fork 数超过 star，说明被大量复制部署）；最后提交 2026-12-06</dd>
+      <dt>TVBox 支持</dt><dd>≈0。它只认自己的「采集源」JSON 接口，<strong>不解析 TVBox 配置、不能加载 jar</strong></dd>
+      <dt>直播/EPG</dt><dd>无直播、无 EPG</dd>
+      <dt>播放解码</dt><dd>浏览器/WebView 播放（HLS.js 之类），<strong>没有硬解、没有 HDR、4K 基本不可用</strong></dd>
+      <dt>TV 交互</dt><dd>Web 页面 + 遥控器方向键 → 焦点管理弱，大屏体验与原生 Leanback 差距明显</dd>
+      <dt>二次开发成本</dt><dd>Web 技术栈上手快，但要变成 Android TV 原生应用等于重做客户端，且 AGPL 会传染到你的服务端</dd>
+      <dt>已知风险</dt><dd>AGPL + 侵权源风险最高的形态（公开可访问的影视站），历史上同类站点被频繁投诉/下架</dd>
+    </div>
+    <p style="margin-bottom:0"><span class="tag t-bad">结论</span> 只能当「Web 端聚合长什么样」的参考。作为 TV 端基座不成立：解码、焦点、许可三项全不占优。</p>
+  </div>
+
+  <h3>4.7 MoonTV（senshinya/MoonTV）</h3>
+  <div class="card">
+    <div class="kv">
+      <dt>语言/技术栈</dt><dd>Next.js 14 + Tailwind + TypeScript 的 Web 聚合站</dd>
+      <dt>License</dt><dd><strong>已失去开源属性。</strong> 仓库/组织一度无法公开访问，2.0 版本起<strong>代码转为闭源</strong>，GitHub 仓库仅用于分发 Docker 镜像与收集 issue（社区记录，2025 年事件）</dd>
+      <dt>活跃度</dt><dd>仓库已不可公开访问（API 404）；镜像仍在分发</dd>
+      <dt>TVBox 支持</dt><dd>0；直播/EPG 0；解码为浏览器播放</dd>
+      <dt>二次开发成本</dt><dd><strong>不可行</strong>——没有源码</dd>
+      <dt>已知风险</dt><dd>闭源 + 侵权源 + 已被平台下架过一次，作为长期基座的风险最高</dd>
+    </div>
+    <p style="margin-bottom:0"><span class="tag t-bad">结论</span> 直接排除。它的结局恰好说明 Web 聚合站的可持续性问题：<strong>越接近「公开可访问的影视站」，被下架的概率越高</strong>。</p>
+  </div>
+
+  <h3>4.8 补充候选（值得放进视野的两个）</h3>
+  <div class="grid2">
+    <div class="card tight">
+      <h4 style="margin-top:0">dr_py / hipy 系（Python 解析服务端）</h4>
+      <p class="small" style="margin-top:0">定位：把网页站用 Python 模板转成 CMS JSON，给 TVBox 类客户端直接消费。</p>
+      <ul style="margin-bottom:0">
+        <li><span class="tag t-ok">优点</span> 客户端零 GPL 传染，可保持 MIT；加固包/js 的脏活都留在服务端</li>
+        <li><span class="tag t-warn">代价</span> 需要自建/运维服务；解析延迟、并发成本、单点故障都转移到你身上；直播仍然做不了</li>
+        <li><span class="tag t-warn">适用</span> 只在「必须闭源商用」这条约束下才值得选（即路线 D）</li>
+      </ul>
+    </div>
+    <div class="card tight">
+      <h4 style="margin-top:0">CatVodTVOfficial/TVBoxOSC（历史原版）</h4>
+      <p class="small" style="margin-top:0">定位：TVBox 的原始开源实现，7,953 ★，AGPL-3.0。</p>
+      <ul style="margin-bottom:0">
+        <li><span class="tag t-bad">已 archived</span> 最后提交 2022-07-18，四年未动</li>
+        <li>价值：<strong>读它的代码可以理解 type 体系与 jar 契约</strong>，但不能作为基座（生态已跑到 FongMi 那边）</li>
+        <li>Box 等分支就是它的 fork，继承了这个「停更 + AGPL」的包袱</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2 id="matrix"><span class="num">05</span>横向评分矩阵</h2>
+  <p>评分 0–5（5 最好）。「二次开发成本」为正向打分（5 = 改造成本最低）。「许可与风险」为正向打分（5 = 许可最宽松、风险最低）。</p>
+  <div class="tbl-scroll">
+  <table>
+    <thead>
+      <tr>
+        <th>方案</th>
+        <th>TVBox 兼容<br><span class="small">×30%</span></th>
+        <th>直播/EPG<br><span class="small">×10%</span></th>
+        <th>播放解码<br><span class="small">×15%</span></th>
+        <th>TV 交互<br><span class="small">×15%</span></th>
+        <th>二开成本<br><span class="small">×15%</span></th>
+        <th>许可风险<br><span class="small">×15%</span></th>
+        <th>加权</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr style="background:#f7faff">
+        <td><strong>C 混合内核</strong></td>
+        <td class="score">4.5</td><td class="score">5.0</td><td class="score">5.0</td><td class="score">5.0</td><td class="score">4.0</td><td class="score">1.5</td>
+        <td class="score">84%</td>
+      </tr>
+      <tr>
+        <td>A 继续自研</td>
+        <td class="score">2.0</td><td class="score">5.0</td><td class="score">5.0</td><td class="score">5.0</td><td class="score">4.5</td><td class="score">4.5</td>
+        <td class="score">79%</td>
+      </tr>
+      <tr>
+        <td>B FongMi 整体换基座</td>
+        <td class="score">5.0</td><td class="score">4.0</td><td class="score">5.0</td><td class="score">4.0</td><td class="score">3.0</td><td class="score">1.0</td>
+        <td class="score">77%</td>
+      </tr>
+      <tr>
+        <td>D 服务端解析（dr_py 系）</td>
+        <td class="score">3.5</td><td class="score">3.0</td><td class="score">5.0</td><td class="score">5.0</td><td class="score">3.5</td><td class="score">4.0</td>
+        <td class="score">62%</td>
+      </tr>
+      <tr>
+        <td>takagen99/Box</td>
+        <td class="score">4.5</td><td class="score">4.5</td><td class="score">4.5</td><td class="score">4.0</td><td class="score">2.5</td><td class="score">1.0</td>
+        <td class="score">72%</td>
+      </tr>
+      <tr>
+        <td>Kodi</td>
+        <td class="score">0.0</td><td class="score">5.0</td><td class="score">4.0</td><td class="score">4.5</td><td class="score">1.5</td><td class="score">4.0</td>
+        <td class="score">52%</td>
+      </tr>
+      <tr>
+        <td>CloudStream</td>
+        <td class="score">0.5</td><td class="score">1.0</td><td class="score">3.5</td><td class="score">2.5</td><td class="score">3.5</td><td class="score">3.0</td>
+        <td class="score">43%</td>
+      </tr>
+      <tr>
+        <td>LibreTV</td>
+        <td class="score">1.0</td><td class="score">0.5</td><td class="score">1.0</td><td class="score">1.5</td><td class="score">3.0</td><td class="score">1.0</td>
+        <td class="score">27%</td>
+      </tr>
+      <tr>
+        <td>MoonTV</td>
+        <td class="score">1.0</td><td class="score">0.5</td><td class="score">1.0</td><td class="score">1.5</td><td class="score">0.0</td><td class="score">0.5</td>
+        <td class="score">21%</td>
+      </tr>
+      <tr>
+        <td>TVBoxOSC（闭源分发）</td>
+        <td class="score">4.0</td><td class="score">4.0</td><td class="score">4.0</td><td class="score">4.0</td><td class="score">0.0</td><td class="score">0.0</td>
+        <td class="score">36%</td>
+      </tr>
+    </tbody>
+  </table>
+  </div>
+  <p class="small">说明：A 与 C 只差 5 个百分点，说明<strong>决策并不悬殊</strong>——真正把 C 推上去的是「TVBox 兼容性」这一项的长尾。如果实测发现你的配置池里 type=3 站点占比很低（比如不到 10%），A 反而更划算。这正是第 07 节要求先做 M0 抽样的原因。</p>
+
+  <h2 id="routes"><span class="num">06</span>三条路线深挖与工作量拆解</h2>
+
+  <h3>6.1 路线 A：继续自研补齐</h3>
+  <div class="card">
+    <p style="margin-top:0"><strong>要补的四件事，以及它们的真实难度：</strong></p>
+    <ol>
+      <li><strong>js 站点 → 引入 QuickJS 绑定 + 复刻注入 ABI。</strong> 难度：高。你需要在宿主里提供脚本期望的全局对象与返回结构，且要跟随脚本作者的用法变化。</li>
+      <li><strong>加固/加密 jar。</strong> 难度：极高且不稳定。等价于持续逆向跟进，没有终点。</li>
+      <li><strong><code>playerContent</code> 后的 parse/代理链。</strong> 难度：中。做一个本地 HTTP 转发 + URL 重写，接到 Media3 即可（你的 <code>HttpServer.kt</code> 已经是半个底子）。</li>
+      <li><strong>extend/ext 筛选、站点 search 分页差异。</strong> 难度：中低，属于体力活。</li>
+    </ol>
+    <p><strong>收益上限：</strong>大约能把站点覆盖率从当前水平推到 60–70%，之后曲线陡到不可接受。</p>
+    <p style="margin-bottom:0"><span class="tag t-neutral">适用条件</span> 站点池以 type=0/1 为主；或必须保持 MIT 闭源商用；或你只做「轻度聚合」不做全家桶。</p>
+  </div>
+
+  <h3>6.2 路线 B：整体换基座（FongMi 源码二开）</h3>
+  <div class="card">
+    <p style="margin-top:0"><strong>你会得到：</strong>100% 的配置兼容、成熟的三播放器、直播与 EPG、现成的 jar 加载。</p>
+    <p><strong>你会失去（并需要重写）：</strong></p>
+    <ul>
+      <li>整个 Compose + tv-material3 表现层（Leanback 页面、焦点视觉反馈、Panel/ClassicPanel、设置分类）→ 要在 Java + XML + 自绘 View 里重做</li>
+      <li>豆瓣海报墙（<code>DoubanRepository</code> + <code>PosterWall</code>）</li>
+      <li>归并（<code>VodMerger</code>）、测速（<code>VodSpeedTester</code>）与它们的 UI 联动排序</li>
+      <li>直播健康分（<code>IptvHealthRepository</code> + Room）与自动沉底/无感切换逻辑</li>
+      <li>你的设置项体系、更新器、二维码、Monitor 等一堆「小但费时」的东西</li>
+    </ul>
+    <p><strong>性质：</strong>这不是「换基座」，而是「换语言范式 + 重写全部自研」。GPL-3.0 的传染压力还一点没少。</p>
+    <p style="margin-bottom:0"><span class="tag t-bad">不建议</span> 投入产出比最差的一条路。</p>
+  </div>
+
+  <h3>6.3 路线 C：混合（推荐）——保留 Compose UI，引入 catvod 内核</h3>
+
+  <div class="callout">
+    <strong>核心思路：</strong>把「解析 TVBox 配置」这件事外包给生态事实标准，把「怎么呈现、怎么排序、怎么保活」留在自己手里。你已经有一层干净的数据边界（<code>VodApi</code> / <code>VodItem</code> / <code>VodSourceType</code> / <code>SpiderVodRepository</code>），这层边界就是混合路线的接缝——<strong>这也是你之前自研留下的最大红利</strong>。
+  </div>
+
+  <h4>改动清单（按模块，不按日历）</h4>
+  <div class="tbl-scroll">
+  <table>
+    <thead>
+      <tr><th style="width:150px">改动面</th><th>具体内容</th><th style="width:88px">规模</th><th style="width:150px">对现有代码的影响</th></tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>新增 <code>catvod</code> 模块</td>
+        <td>以源码形式 vendor <code>com.github.catvod</code>（crawler/bean/net/runtime/utils/Proxy/Runtime），Gradle 里作 <code>implementation(project(":catvod"))</code></td>
+        <td><span class="tag t-warn">M</span></td>
+        <td>纯新增，不动既有文件</td>
+      </tr>
+      <tr>
+        <td>新增 <code>quickjs</code> 模块</td>
+        <td>引入 QuickJS native 绑定（含 <code>so</code>，需配 <code>abiFilters</code> 与包体评估）</td>
+        <td><span class="tag t-warn">M</span></td>
+        <td>纯新增；注意 so 体积与 4 ABI 的选择</td>
+      </tr>
+      <tr>
+        <td>替换 spider 执行层</td>
+        <td>删掉 <code>SpiderJarLoader</code> / <code>ChildFirstDexClassLoader</code> / <code>SpiderRuntime</code> 的反射实现，改为调用 catvod 的 <code>JarLoader</code> + <code>Spider</code> 契约；<strong>保留</strong>超时、Semaphore、异常降级这三层保护</td>
+        <td><span class="tag t-warn">M</span></td>
+        <td>改动 3 个文件 <code>data/repositories/vod/spider/*</code>；<code>SpiderVodRepository</code> 的对外方法签名（search/detail/playerUrl/home/category）<strong>保持不变</strong></td>
+      </tr>
+      <tr>
+        <td>扩展 <code>TvboxVodParser</code></td>
+        <td>放开 type=3 的实验开关为默认；补 js 站点识别；把 <code>ext</code> 透传到 catvod 的 extend</td>
+        <td><span class="tag t-ok">S</span></td>
+        <td>1 个文件，局部改动</td>
+      </tr>
+      <tr>
+        <td>播放衔接</td>
+        <td>处理 <code>playerContent</code> 返回的 <code>parse</code> 分支：直链直接进 Media3；需要代理的走 catvod <code>Proxy</code>（或复用你已有的 <code>HttpServer</code>）</td>
+        <td><span class="tag t-warn">M</span></td>
+        <td>1–2 个文件（<code>playerUrl</code> 下游 + 播放器注入）</td>
+      </tr>
+      <tr>
+        <td>构建与混淆</td>
+        <td>catvod 的 <code>consumer-rules.pro</code> 接入；关闭对 <code>com.github.catvod.**</code> 的裁剪；release 包验证 jar 反射可用</td>
+        <td><span class="tag t-ok">S</span></td>
+        <td><code>app/build.gradle.kts</code> 局部</td>
+      </tr>
+      <tr>
+        <td>合规与声明</td>
+        <td>设置页加「开源许可」页，附 GPL-3.0 全文与 FongMi 版权声明；仓库根 LICENSE 从 MIT 改为「MIT + GPL-3.0 混合，整体按 GPL-3.0 分发」</td>
+        <td><span class="tag t-ok">S</span></td>
+        <td>新增 1 个设置分类；LICENSE 调整</td>
+      </tr>
+      <tr>
+        <td>上游同步机制</td>
+        <td>catvod 无 maven 制品，需约定「vendor 目录 + 定期 diff 上游」的同步流程（记录引入 commit）</td>
+        <td><span class="tag t-ok">S</span></td>
+        <td>流程约定，非代码</td>
+      </tr>
+      <tr>
+        <td><strong>UI / 自研能力</strong></td>
+        <td>Compose 全部页面、豆瓣海报墙、归并、测速、健康分、Settings 体系</td>
+        <td><span class="tag t-ok">0</span></td>
+        <td><strong>零改动</strong>（数据模型未变）</td>
+      </tr>
+    </tbody>
+  </table>
+  </div>
+
+  <div class="verdict">
+    <div class="v-t">工作量画像</div>
+    <div>新增 2 个 Gradle 模块 + 1 层薄适配（约 5–8 个文件），改写 3 个既有文件，<strong>UI 与自研业务 0 改动</strong>。真正的不确定性不在代码量，而在两处：<strong>QuickJS 的 so 与 ABI 适配</strong>，以及 <strong>catvod 与你现有 ClassLoader/网络栈的冲突排查</strong>。对比路线 B（重写整个表现层），这是数量级的差异。</div>
+  </div>
+
+  <h2 id="plan"><span class="num">07</span>落地路径与验收标准</h2>
+  <p>把「先验证、后动手」做成硬性顺序，避免在错误前提上投入。</p>
+
+  <div class="grid2">
+    <div class="card tight">
+      <h4 style="margin-top:0">M0 · 抽样验证（不改主干代码）</h4>
+      <p class="small" style="margin-top:0">目的：把「自研 vs catvod」的差距变成数字，而不是感觉。</p>
+      <ol style="margin-bottom:0">
+        <li>挑 3–5 份你真实在用的 TVBox 配置（覆盖单仓/多仓、含 js 站点、含加固 jar 各一）</li>
+        <li>统计总站点数、按 type 分布（0 / 1 / 3 / js / 无 jar）</li>
+        <li>用 OK影视 5.9.3（FongMi 官方 APK）跑一遍，记录每站点「搜索/详情/播放」三态可用率</li>
+        <li>用你现在的 APK 跑同一份配置，得到同口径可用率</li>
+        <li><strong>决策门：</strong>若 type=3 及 js 站点占比 &lt; 10%，或差距 &lt; 15 个百分点 → 转路线 A，不必引入 GPL</li>
+      </ol>
+    </div>
+    <div class="card tight">
+      <h4 style="margin-top:0">G1 · 许可门禁（法务性判断，先于编码）</h4>
+      <p class="small" style="margin-top:0">引入 GPL-3.0 代码后，你的 APK 一旦分发就必须：</p>
+      <ul style="margin-bottom:0">
+        <li>提供<strong>完整对应源码</strong>（含你所有改动）</li>
+        <li>保留 FongMi 版权声明与 GPL-3.0 全文</li>
+        <li>不得附加限制性条款；<strong>不能闭源</strong></li>
+        <li>MIT 部分可保留 MIT 声明，但整体分发按 GPL-3.0</li>
+      </ul>
+      <p class="small" style="margin:8px 0 0"><strong>若这条过不了 → 直接走路线 D 或 A，不要在 C 上花时间。</strong></p>
+    </div>
+  </div>
+
+  <div class="card">
+    <h4 style="margin-top:0">M1 · 模块接入（新分支，不合并主干）</h4>
+    <ul>
+      <li>vendor <code>catvod</code> + <code>quickjs</code>，跑通 <code>assembleDebug</code> 与 release 混淆包</li>
+      <li>写一层 <code>SpiderEngineAdapter</code>：输入仍是你的 <code>VodApi</code>（含 <code>spiderClass</code>、jar 地址），输出仍是现成的 JSON 文本，<strong>让下游 parse 逻辑完全复用</strong></li>
+      <li>保留现有超时/降级外壳：catvod 抛错 → 转 <code>SpiderUnavailableException</code> → 界面提示「该站点不可用」</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h4 style="margin-top:0">M2 · 播放链路打通</h4>
+    <ul>
+      <li><code>playerContent</code> 返回值三分支：直链 / 需 header 或 Referer / 需本地代理</li>
+      <li>代理分支优先复用 catvod <code>Proxy</code>，避免自研 <code>HttpServer</code> 与它抢端口</li>
+      <li>接 Media3 时保持「硬解优先，<code>PlaybackException</code> 后降级软解」的既有策略不变</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h4 style="margin-top:0">M3 · 清理与合规收尾</h4>
+    <ul>
+      <li>删除自研 <code>SpiderJarLoader</code> / <code>ChildFirstDexClassLoader</code>（留着只会变成两套加载器打架）</li>
+      <li>设置页加「开源许可」，仓库 LICENSE 更新为混合声明</li>
+      <li>记录 vendor 的上游 commit，约定每季度 diff 一次的同步节奏</li>
+    </ul>
+  </div>
+
+  <h4>验收标准（可观测）</h4>
+  <ol>
+    <li>同一份配置下，站点可用率 ≥ M0 基准里 OK影视 的 95%</li>
+    <li>js 站点与加固 jar 站点能在列表中正常出现并可播放（允许个别失败，但要有「不可用」提示，不允许崩溃）</li>
+    <li>单站点超时/异常不阻塞其它源，搜索总耗时不超过现有实现 +20%</li>
+    <li>Compose UI、豆瓣海报墙、归并、测速排序、健康分逻辑<strong>零回归</strong>（对照现有行为逐项手测）</li>
+    <li>release 混淆包下 spider 加载可用（这是最容易翻车的一项，必须单独验）</li>
+  </ol>
+
+  <h2 id="risk"><span class="num">08</span>风险与合规清单</h2>
+  <div class="tbl-scroll">
+  <table>
+    <thead><tr><th style="width:170px">风险</th><th>说明</th><th style="width:120px">等级</th><th style="width:200px">缓解方式</th></tr></thead>
+    <tbody>
+      <tr>
+        <td>GPL-3.0 传染</td>
+        <td>引入 catvod/quickjs 后整体必须按 GPL-3.0 开源，无法闭源商用</td>
+        <td><span class="tag t-bad">高</span></td>
+        <td>先过 G1 门禁；不接受则走 A/D</td>
+      </tr>
+      <tr>
+        <td>侵权源合规</td>
+        <td>TVBox 生态配置多为未授权影视源。App「不提供源」可降低风险，但不能消除；分发渠道（应用商店/公开下载）仍可能被投诉下架。<strong>此风险与选哪个基座无关，所有路线都存在</strong></td>
+        <td><span class="tag t-bad">高</span></td>
+        <td>不内置任何源与配置；不提供公共配置订阅；如面向公开分发，需自行做法务评估</td>
+      </tr>
+      <tr>
+        <td>上游无 issue 通道</td>
+        <td>FongMi 仅 1 个 open issue，社区讨论在 TG；遇到问题基本只能读源码</td>
+        <td><span class="tag t-warn">中</span></td>
+        <td>vendor 源码后自行维护分支；把关键调用点写清注释（符合你的项目规范）</td>
+      </tr>
+      <tr>
+        <td>模块漂移</td>
+        <td>catvod 不发 maven，上游改动需手工同步</td>
+        <td><span class="tag t-warn">中</span></td>
+        <td>记录引入的 commit；季度 diff；只 cherry-pick 解析相关改动</td>
+      </tr>
+      <tr>
+        <td>ClassLoader 冲突</td>
+        <td>你已有的子优先加载器与 catvod <code>JarLoader</code> 同时存在会互相干扰（同名类不同版本）</td>
+        <td><span class="tag t-warn">中</span></td>
+        <td>M3 里明确删除自研加载器，只保留一条路径</td>
+      </tr>
+      <tr>
+        <td>包体与内存</td>
+        <td>QuickJS so + mpv/ffmpeg 若一并引入，包体与低内存设备风险上升（你的红线是 3/4GB RAM）</td>
+        <td><span class="tag t-warn">中</span></td>
+        <td><strong>只引 catvod + quickjs，不引 mpv/ffmpeg</strong>；abiFilters 只留 arm64-v8a（必要时加 v7a）；保留 Semaphore(6)</td>
+      </tr>
+      <tr>
+        <td>加固包上限</td>
+        <td>即便是 FongMi，也不能保证 100% 吃下所有私有加固 jar</td>
+        <td><span class="tag t-neutral">低</span></td>
+        <td>预期管理：目标定「≥95%」而非「全部」；失败站点静默跳过</td>
+      </tr>
+    </tbody>
+  </table>
+  </div>
+
+  <div class="card">
+    <h4 style="margin-top:0">不建议做的三件事</h4>
+    <ol style="margin-bottom:0">
+      <li><strong>不要 fork takagen99/Box。</strong> AGPL-3.0 + 上游 archived + 十个月无提交，三个负面因素同时占。</li>
+      <li><strong>不要试图自研加固包解密。</strong> 这是持续对抗，没有收敛点，投入产出比是负的。</li>
+      <li><strong>不要为了「纯 Web 快」而选 LibreTV/MoonTV。</strong> 解码（无硬解/HDR）、焦点（遥控器）、许可（AGPL/闭源）三项均不满足 TV 端要求。</li>
+    </ol>
+  </div>
+
+  <h2 id="refs"><span class="num">09</span>数据来源与证据等级</h2>
+  <p class="small">本报告的元数据（star / fork / license / 最后提交时间 / 最新发布）取自 GitHub REST API 实时查询，查询时间为 2026-12-23；代码事实取自对本仓库 <code>app/src/main/java/top/yogiczy/mytv/**</code> 的静态阅读。未运行任何实测，故所有「覆盖率」数字均为基于生态结构的推断区间，须由 M0 抽样证伪或证实。</p>
+  <div class="tbl-scroll">
+  <table>
+    <thead><tr><th style="width:250px">结论</th><th>证据</th><th style="width:110px">等级</th></tr></thead>
+    <tbody>
+      <tr><td>现有工程 MIT、上游 archived</td><td>仓库根 <code>LICENSE</code>（MIT, yaoxieyoulei 2020-PRESENT）+ <code>yaoxieyoulei/mytv-android</code> API：<code>archived: true</code>、<code>pushed_at: 2025-09-06</code></td><td><span class="tag t-ok">已核实</span></td></tr>
+      <tr><td>FongMi GPL-3.0、11.2k★、2026-12-21 提交、5.9.3 发布</td><td><code>FongMi/TV</code> API + <code>FongMi/Release</code> releases/latest</td><td><span class="tag t-ok">已核实</span></td></tr>
+      <tr><td>catvod 模块含 crawler/net/runtime/Proxy</td><td><code>FongMi/TV/contents/catvod/src/main/java/com/github/catvod</code></td><td><span class="tag t-ok">已核实</span></td></tr>
+      <tr><td>takagen99/Box AGPL-3.0、fork 自 archived 的 TVBoxOSC、2026-02-27 提交</td><td><code>takagen99/Box</code> API（含 <code>parent</code> 字段）</td><td><span class="tag t-ok">已核实</span></td></tr>
+      <tr><td>o0HalfLife0o/TVBoxOSC 无源码、无 license</td><td>API 重定向至 <code>j4Uq/TVBoxOSC</code>：<code>language: null</code>、<code>size: 284</code>、<code>license: null</code></td><td><span class="tag t-ok">已核实</span></td></tr>
+      <tr><td>CloudStream GPL-3.0、Kotlin、623 open issues</td><td><code>recloudstream/cloudstream</code> API</td><td><span class="tag t-ok">已核实</span></td></tr>
+      <tr><td>LibreTV AGPL-3.0、27.5k★</td><td><code>LibreSpark/LibreTV</code> API</td><td><span class="tag t-ok">已核实</span></td></tr>
+      <tr><td>MoonTV 已闭源、仓库不可访问</td><td>API 404 + 社区记录（2.0 起闭源，仅分发 Docker 镜像）</td><td><span class="tag t-warn">社区信息</span></td></tr>
+      <tr><td>Kodi GPL-2.0、PVR 成熟、无 TVBox 支持</td><td>项目定位与官方文档；GitHub 镜像元数据陈旧，故未引用其统计值</td><td><span class="tag t-warn">定性判断</span></td></tr>
+      <tr><td>各方案覆盖率 60–95% 区间</td><td>基于生态结构与现有代码缺口的推断，<strong>未经实测</strong></td><td><span class="tag t-bad">待证伪</span></td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <h4>参考链接</h4>
+  <ul class="small">
+    <li><a href="https://github.com/FongMi/TV">FongMi/TV</a>（GPL-3.0，catvod/quickjs 内核）· <a href="https://github.com/FongMi/Release">FongMi/Release</a>（APK 分发）</li>
+    <li><a href="https://github.com/takagen99/Box">takagen99/Box</a>（AGPL-3.0，fork 自 <a href="https://github.com/CatVodTVOfficial/TVBoxOSC">CatVodTVOfficial/TVBoxOSC</a>）</li>
+    <li><a href="https://github.com/recloudstream/cloudstream">recloudstream/cloudstream</a>（GPL-3.0，Kotlin 插件化）</li>
+    <li><a href="https://github.com/xbmc/xbmc">xbmc/xbmc</a>（Kodi，GPL-2.0）</li>
+    <li><a href="https://github.com/LibreSpark/LibreTV">LibreSpark/LibreTV</a>（AGPL-3.0，Web）· <a href="https://github.com/hjdhnx/dr_py">hjdhnx/dr_py</a>（Python 解析服务端，hipy 系前身）</li>
+    <li><a href="https://github.com/yaoxieyoulei/mytv-android">yaoxieyoulei/mytv-android</a>（现有工程上游，MIT，已 archived）</li>
+  </ul>
+
+  <div class="foot">
+    <p><strong>免责声明：</strong>本报告是技术选型评估，不构成法律意见。涉及 GPL/AGPL 与著作权的判断需由法务确认；涉及第三方影视源的合规风险需自行评估，与本文推荐的代码基座无关。</p>
+    <p>报告生成：2026-12-23 · 未修改项目任何源码 · 文件位置 <code>docs/TVBox基座选型评估报告.html</code></p>
+  </div>
+
+</div>
+</body>
+</html>

@@ -1,0 +1,37 @@
+# NOTICE
+
+本项目（My TV / 我的电视，`top.yogiczy.mytv`）在 1.4.4 之后引入了第三方解析内核，整体按 **GPL-3.0** 分发，
+完整条款见根目录 `LICENSE`。
+
+## 1. 本项目自身代码
+
+- 版权归原作者 yaoxieyoulei 及各位贡献者所有。
+- 本项目早期版本（含本仓库历史提交）以 MIT 许可证发布；该 MIT 文本的权利声明依然有效，
+  仅自本版本起，本仓库整体改为 GPL-3.0 分发（GPL-3.0 与本项目原有 MIT 代码兼容）。
+
+## 2. 引入的第三方源码（vendored）
+
+### FongMi/TV —— 解析内核（catvod / quickjs）
+
+- 项目：FongMi/TV
+- 地址：https://github.com/FongMi/TV
+- 许可证：GPL-3.0（见上游仓库 LICENSE）
+- 快照：commit `230763ca99d8f99d25f7674d6845210d01cbd397`（2026-12-24，"Render libass subtitles at up to 4K"）
+- 引入位置：
+  - `vendor/catvod/`：上游 `catvod` 模块（包名 `com.github.catvod.*` 与 `com.fongmi.quickjs.host.*` 保持不变）
+  - `vendor/quickjs/`：上游 `quickjs` 模块（`com.fongmi.quickjs.*` 源码 + `libs/wrapper-java.jar` +
+    从上游 `libs/runtime-release.aar` 抽出的 `libquickjs-wrapper.so` + `assets/js/**` 脚本）
+- 上游版权头保留在各源文件内；本项目的适配改动逐条记录在 `vendor/VENDOR.md`。
+
+## 3. 其他第三方组件
+
+- OkHttp / Okio（Apache-2.0）
+- Gson（Apache-2.0）、Guava（Apache-2.0）、jsoup（MIT）、Logger（Apache-2.0）
+- AndroidX（Apache-2.0）
+- QuickJS 引擎（MIT，Fabrice Bellard / Charlie Gordon），由 FongMi 的 `libquickjs-wrapper.so` 提供
+- FFmpeg 解码库（LGPL/GPL，取决于编译选项），以 `lib-decoder-ffmpeg-release.aar` 形式提供
+
+## 4. 分发注意事项
+
+因包含 FongMi/TV 的 GPL-3.0 代码，任何分发本应用二进制（APK）的行为都必须同时提供对应源码，
+并保留本 NOTICE 与 `LICENSE`。如需闭源分发，请移除 `vendor/catvod`、`vendor/quickjs` 及其调用代码。

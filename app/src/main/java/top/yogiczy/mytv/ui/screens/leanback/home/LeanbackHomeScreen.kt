@@ -1,0 +1,416 @@
+package top.yogiczy.mytv.ui.screens.leanback.home
+
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.tv.foundation.lazy.list.TvLazyRow
+import androidx.tv.foundation.lazy.list.itemsIndexed
+import top.yogiczy.mytv.data.entities.VodPlaybackRequest
+import top.yogiczy.mytv.data.entities.VodPosterItem
+import top.yogiczy.mytv.data.repositories.douban.DoubanChartCategory
+import top.yogiczy.mytv.data.repositories.vod.VodLocalRecordRepository
+import top.yogiczy.mytv.ui.rememberLeanbackChildPadding
+import top.yogiczy.mytv.ui.screens.leanback.home.components.LeanbackPosterWall
+import top.yogiczy.mytv.ui.screens.leanback.main.components.LeanbackBackPressHandledArea
+import top.yogiczy.mytv.ui.screens.leanback.settings.LeanbackSettingsScreen
+import top.yogiczy.mytv.ui.screens.leanback.toast.LeanbackToastState
+import top.yogiczy.mytv.ui.screens.leanback.vod.LeanbackVodDetailScreen
+import top.yogiczy.mytv.ui.screens.leanback.vod.LeanbackVodRecordScreen
+import top.yogiczy.mytv.ui.screens.leanback.vod.LeanbackVodSearchScreen
+import top.yogiczy.mytv.ui.utils.handleLeanbackKeyEvents
+
+/** 首页一级路由（直播由 LeanbackApp 切换到现有播放器界面，不在此枚举内） */
+enum class LeanbackHomeRoute {
+    VOD, SEARCH, FAVORITE, HISTORY, SETTINGS
+}
+
+/**
+ * 首页导航状态（一级路由 + 详情页 + 搜索页来源）
+ *
+ * 提升为独立状态并由 LeanbackApp 持有：点播播放完/失败退出后返回首页时，
+ * 首页仍停留在原来的详情页或搜索页，而不是被重置回海报墙、更不能直接落到直播画面。
+ */
+@Stable
+class LeanbackHomeNavState {
+    /** 一级路由 */
+    var route by mutableStateOf(LeanbackHomeRoute.VOD)
+
+    /** 当前打开的详情页影片（null 表示不在详情页） */
+    var detailItem by mutableStateOf<VodPosterItem?>(null)
+
+    /** 进入搜索页时预填的关键词（从详情页跳转时为该片片名） */
+    var searchKeyword by mutableStateOf("")
+
+    /** 搜索页的来源详情页：返回键回到该详情页，而不是海报墙 */
+    var searchFromDetail by mutableStateOf<VodPosterItem?>(null)
+}
+
+/**
+ * 首页工具栏条目
+ * route 为 null 表示跳转到现有直播播放器界面（复用 MainContent 播放链路）
+ */
+private enum class LeanbackHomeToolbarItem(
+    val title: String,
+    val icon: ImageVector,
+    val route: LeanbackHomeRoute?,
+) {
+    LIVE("直播", Icons.Default.LiveTv, null),
+    VOD("点播", Icons.Default.Movie, LeanbackHomeRoute.VOD),
+    SEARCH("搜索", Icons.Default.Search, LeanbackHomeRoute.SEARCH),
+    FAVORITE("收藏", Icons.Default.Star, LeanbackHomeRoute.FAVORITE),
+    HISTORY("历史", Icons.Default.History, LeanbackHomeRoute.HISTORY),
+    SETTINGS("设置", Icons.Default.Settings, LeanbackHomeRoute.SETTINGS),
+}
+
+/**
+ * 首屏首页：顶部工具栏（直播/点播/搜索/收藏/历史/设置）+ 豆瓣海报墙
+ * 返回键层级：详情页 → 海报墙（一级页）→ 交给上层做退出二次确认，绝不直接退出应用。
+ */
+@Composable
+fun LeanbackHomeScreen(
+    modifier: Modifier = Modifier,
+    onOpenLive: () -> Unit = {},
+    onBackPressed: () -> Unit = {},
+    onPlayVod: (VodPlaybackRequest) -> Unit = {},
+    navState: LeanbackHomeNavState = remember { LeanbackHomeNavState() },
+    homeViewModel: LeanbackHomeViewModel = viewModel(),
+) {
+    val childPadding = rememberLeanbackChildPadding()
+    val uiState by homeViewModel.uiState.collectAsState()
+
+    // 路由/详情/搜索关键词统一放在 navState：点播播放结束回到首页时仍能还原到原来那一页
+    val route = navState.route
+    val detailItem = navState.detailItem
+    val searchKeyword = navState.searchKeyword
+    fun setRoute(value: LeanbackHomeRoute) {
+        navState.route = value
+        // 离开搜索页后不再保留「搜索来源详情」，避免下一次进入搜索页返回键错层
+        if (value != LeanbackHomeRoute.SEARCH) navState.searchFromDetail = null
+    }
+
+    fun setDetailItem(value: VodPosterItem?) {
+        navState.detailItem = value
+    }
+
+    // 收藏/历史记录变更后自增，驱动列表从 SP 重新读取
+    var recordVersion by remember { mutableIntStateOf(0) }
+    val favoriteList = remember(recordVersion) { VodLocalRecordRepository.getFavoriteList() }
+    val historyList = remember(recordVersion) { VodLocalRecordRepository.getHistoryList() }
+
+    // 供搜索页做拼音首字母匹配的本地中文片名（海报墙 + 收藏 + 历史）
+    val localTitleList = remember(uiState.items, favoriteList, historyList) {
+        (uiState.items.map { it.name } + favoriteList.map { it.name } + historyList.map { it.name })
+            .filter { it.isNotBlank() }
+            .distinct()
+    }
+
+    val toolbarFocusRequesters = remember {
+        LeanbackHomeToolbarItem.entries.map { FocusRequester() }
+    }
+    var lastToolbarIndex by remember { mutableIntStateOf(LeanbackHomeToolbarItem.VOD.ordinal) }
+
+    /** 把焦点交还工具栏（回到上次停留的工具栏条目） */
+    fun requestToolbarFocus() {
+        runCatching { toolbarFocusRequesters[lastToolbarIndex].requestFocus() }
+    }
+
+    // 首次进入焦点明确落在工具栏「点播」上
+    LaunchedEffect(Unit) {
+        homeViewModel.load(homeViewModel.uiState.value.category)
+        requestToolbarFocus()
+    }
+
+    // 回到点播页时确保豆瓣榜单已加载（已缓存则直接返回，不重复请求）
+    LaunchedEffect(route, uiState.category) {
+        if (route == LeanbackHomeRoute.VOD) homeViewModel.load(uiState.category)
+    }
+
+    // 从详情页/设置页返回后恢复工具栏焦点，避免遥控器「按了没反应」
+    LaunchedEffect(detailItem, route) {
+        if (detailItem == null && route != LeanbackHomeRoute.SETTINGS
+            && route != LeanbackHomeRoute.SEARCH
+        ) {
+            requestToolbarFocus()
+        }
+    }
+
+    LeanbackBackPressHandledArea(
+        modifier = modifier,
+        onBackPressed = {
+            // 返回层级：详情页 → 来源搜索页 → 来源详情页 → 海报墙 → 上层（退出二次确认）
+            // 这里任何一级都不会把用户带进直播播放界面
+            val fromDetail = navState.searchFromDetail
+            when {
+                detailItem != null -> {
+                    setDetailItem(null)
+                }
+
+                route == LeanbackHomeRoute.SEARCH && fromDetail != null -> {
+                    // 从详情页点「搜索可播放线路」进来的：返回到那个详情页
+                    navState.searchFromDetail = null
+                    setDetailItem(fromDetail)
+                }
+
+                route != LeanbackHomeRoute.VOD -> setRoute(LeanbackHomeRoute.VOD)
+                else -> onBackPressed()
+            }
+        },
+    ) {
+        Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+            val currentDetailItem = detailItem
+
+            when {
+                currentDetailItem != null -> LeanbackVodDetailScreen(
+                    item = currentDetailItem,
+                    isFavorite = VodLocalRecordRepository.isFavorite(currentDetailItem),
+                    onFavoriteToggle = {
+                        val added = VodLocalRecordRepository.toggleFavorite(currentDetailItem)
+                        recordVersion++
+                        LeanbackToastState.I.showToast(
+                            if (added) "已收藏：${currentDetailItem.name}"
+                            else "已取消收藏：${currentDetailItem.name}"
+                        )
+                    },
+                    onSearchLines = {
+                        // 带上片名进入搜索页，并记录来源详情页（返回键要回到这里）
+                        navState.searchKeyword = currentDetailItem.name
+                        navState.searchFromDetail = currentDetailItem
+                        setDetailItem(null)
+                        setRoute(LeanbackHomeRoute.SEARCH)
+                    },
+                    // 选集播放：详情页已拉好线路与分集，直接交给播放器起播（含续播位置）
+                    onPlayEpisode = { request -> onPlayVod(request) },
+                )
+
+                route == LeanbackHomeRoute.SETTINGS -> LeanbackSettingsScreen()
+
+                else -> Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(
+                            start = childPadding.start,
+                            end = childPadding.end,
+                            top = childPadding.top,
+                            bottom = childPadding.bottom,
+                        ),
+                ) {
+                    LeanbackHomeToolbar(
+                        currentRoute = route,
+                        focusRequesters = toolbarFocusRequesters,
+                        onFocused = { index -> lastToolbarIndex = index },
+                        onSelect = { item ->
+                            if (item.route == null) onOpenLive() else setRoute(item.route)
+                        },
+                    )
+
+                    Spacer(modifier = Modifier.height(18.dp))
+
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        when (route) {
+                            LeanbackHomeRoute.VOD -> LeanbackPosterWall(
+                                categories = DoubanChartCategory.entries,
+                                selectedCategory = uiState.category,
+                                items = uiState.items,
+                                loading = uiState.loading,
+                                fromCache = uiState.fromCache,
+                                error = uiState.error,
+                                onCategorySelect = homeViewModel::selectCategory,
+                                onRetry = {
+                                    homeViewModel.load(uiState.category, force = true)
+                                },
+                                onItemSelect = { item ->
+                                    // 打开详情即记入观看历史（同片去重后置顶）
+                                    VodLocalRecordRepository.recordHistory(item)
+                                    recordVersion++
+                                    setDetailItem(item)
+                                },
+                                onUpToToolbar = { requestToolbarFocus() },
+                            )
+
+                            LeanbackHomeRoute.SEARCH -> LeanbackVodSearchScreen(
+                                initialKeyword = searchKeyword,
+                                // 本地已知中文片名参与拼音首字母候选（海报墙/收藏/历史），遥控器也能搜中文
+                                extraTitles = localTitleList,
+                                // 线路确认键直接播放：搜索页已按片名（含无直链时补拉的详情）组装好播放请求
+                                onPlayVod = { request -> onPlayVod(request) },
+                            )
+
+                            LeanbackHomeRoute.FAVORITE -> LeanbackVodRecordScreen(
+                                title = "我的收藏",
+                                items = favoriteList,
+                                emptyText = "还没有收藏影片，进入任意影片详情页按「收藏」即可",
+                                onItemSelect = { item ->
+                                    VodLocalRecordRepository.recordHistory(item)
+                                    recordVersion++
+                                    setDetailItem(item)
+                                },
+                                onUpToToolbar = { requestToolbarFocus() },
+                                onClear = {
+                                    VodLocalRecordRepository.clearFavorite()
+                                    recordVersion++
+                                    // 清空后「清空全部」按钮会消失，焦点交还工具栏避免丢失
+                                    requestToolbarFocus()
+                                    LeanbackToastState.I.showToast("已清空收藏")
+                                },
+                            )
+
+                            LeanbackHomeRoute.HISTORY -> LeanbackVodRecordScreen(
+                                title = "观看历史",
+                                items = historyList,
+                                emptyText = "暂无观看历史，打开任意影片详情页后会自动记录",
+                                onItemSelect = { item -> setDetailItem(item) },
+                                onUpToToolbar = { requestToolbarFocus() },
+                                onClear = {
+                                    VodLocalRecordRepository.clearHistory()
+                                    recordVersion++
+                                    // 清空后「清空全部」按钮会消失，焦点交还工具栏避免丢失
+                                    requestToolbarFocus()
+                                    LeanbackToastState.I.showToast("已清空观看历史")
+                                },
+                            )
+
+                            LeanbackHomeRoute.SETTINGS -> Unit
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 顶部工具栏：TvLazyRow 横向排布，全部条目可聚焦；
+ * 端部不循环（最左再无左、最右再无右时焦点保持不动），焦点时 1.08 倍微缩放 + 主色高亮 + 亮色描边。
+ */
+@Composable
+private fun LeanbackHomeToolbar(
+    currentRoute: LeanbackHomeRoute,
+    focusRequesters: List<FocusRequester>,
+    onFocused: (Int) -> Unit,
+    onSelect: (LeanbackHomeToolbarItem) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val items = LeanbackHomeToolbarItem.entries
+
+    TvLazyRow(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        itemsIndexed(items) { index, item ->
+            LeanbackHomeToolbarItemView(
+                item = item,
+                selected = item.route != null && item.route == currentRoute,
+                focusRequester = focusRequesters.getOrElse(index) { FocusRequester() },
+                onFocused = { onFocused(index) },
+                onSelect = { onSelect(item) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun LeanbackHomeToolbarItemView(
+    item: LeanbackHomeToolbarItem,
+    selected: Boolean,
+    focusRequester: FocusRequester,
+    onFocused: () -> Unit,
+    onSelect: () -> Unit,
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(
+        targetValue = if (isFocused) 1.08f else 1f,
+        label = "toolbarItemScale",
+    )
+
+    val contentColor = when {
+        isFocused -> MaterialTheme.colorScheme.onPrimary
+        selected -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.onBackground
+    }
+
+    Row(
+        modifier = Modifier
+            .padding(vertical = 6.dp)
+            .scale(scale)
+            .focusRequester(focusRequester)
+            .onFocusChanged {
+                isFocused = it.isFocused
+                if (it.isFocused) onFocused()
+            }
+            .clip(RoundedCornerShape(50))
+            .background(
+                when {
+                    isFocused -> MaterialTheme.colorScheme.primary
+                    selected -> MaterialTheme.colorScheme.surfaceVariant
+                    else -> Color.Transparent
+                }
+            )
+            .border(
+                width = 2.dp,
+                color = when {
+                    isFocused -> MaterialTheme.colorScheme.onPrimary
+                    selected -> MaterialTheme.colorScheme.primary
+                    else -> Color.Transparent
+                },
+                shape = RoundedCornerShape(50),
+            )
+            .focusable()
+            .handleLeanbackKeyEvents(onSelect = onSelect)
+            .padding(horizontal = 18.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Icon(
+            imageVector = item.icon,
+            contentDescription = item.title,
+            tint = contentColor,
+        )
+        Text(
+            text = item.title,
+            style = MaterialTheme.typography.titleSmall,
+            color = contentColor,
+            maxLines = 1,
+        )
+    }
+}

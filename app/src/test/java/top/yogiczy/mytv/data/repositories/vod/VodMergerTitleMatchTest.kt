@@ -1,0 +1,66 @@
+package top.yogiczy.mytv.data.repositories.vod
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * 聚合搜索的片名匹配 / 归并键测试
+ *
+ * 样本全部取自实测（2026-12，全量 tvbox.json 的 83 个 JSON 接口真实返回）：
+ * 用来锁住「搜到了却被过滤成空」这条回归线——只要这些真实片名还能通过，
+ * 全量配置的结果就不会因为片名过滤而消失。
+ */
+class VodMergerTitleMatchTest {
+
+    @Test
+    fun `实测返回的带季数 特别篇 括号副标题片名都能通过匹配`() {
+        // 庆余年：83 个 JSON 接口里 32 个返回了下列片名，全部应通过过滤
+        listOf(
+            "庆余年 第二季",
+            "庆余年第二季",
+            "庆余年之风起沧州",
+            "庆余年第二季粤语",
+            "庆余年第一季特别篇",
+            "庆余年第一季 特别版",
+        ).forEach { name ->
+            assertTrue("应通过：$name", VodMerger.isTitleMatch(name, "庆余年"))
+        }
+
+        // 流浪地球：预告片/副标题/续集写法同样应通过
+        listOf(
+            "流浪地球",
+            "流浪地球2",
+            "流浪地球3(上)（预告片）",
+            "流浪地球2：再次冒险",
+            "流浪地球之大夏战狼",
+        ).forEach { name ->
+            assertTrue("应通过：$name", VodMerger.isTitleMatch(name, "流浪地球"))
+        }
+    }
+
+    @Test
+    fun `采集站默认片单与无关结果仍被过滤`() {
+        // 关键词无命中时采集站会返回「站内最新」的默认片单（两个不同站点返回同一批片名）
+        listOf("万古神帝", "第三调解室", "创业面对面", "金牌调解", "听，谁在唱歌2").forEach { name ->
+            assertFalse("应过滤：$name", VodMerger.isTitleMatch(name, "庆余年"))
+        }
+
+        // 只是字面沾边、实际无关的内容不能被当成目标影片
+        listOf("「西门庆」抖音网红不雅视频流出~", "流浪的星球", "流浪汉-rws_abby_ss062014")
+            .forEach { name -> assertFalse("应过滤：$name", VodMerger.isTitleMatch(name, "流浪地球")) }
+    }
+
+    @Test
+    fun `归并键忽略季数与清晰度后缀，同一部影片只留一张卡片`() {
+        assertEquals(
+            VodMerger.buildKey("庆余年", ""),
+            VodMerger.buildKey("庆余年 第二季", ""),
+        )
+        assertEquals(
+            VodMerger.buildKey("流浪地球", ""),
+            VodMerger.buildKey("流浪地球（国语版）4K", ""),
+        )
+    }
+}

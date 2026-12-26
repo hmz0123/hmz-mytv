@@ -1,0 +1,836 @@
+package top.yogiczy.mytv.data.repositories.vod
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.lastOrNull
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import top.yogiczy.mytv.AppGlobal
+import top.yogiczy.mytv.data.entities.VodAggregatedItem
+import top.yogiczy.mytv.data.entities.VodApi
+import top.yogiczy.mytv.data.entities.VodDetail
+import top.yogiczy.mytv.data.entities.VodEpisode
+import top.yogiczy.mytv.data.entities.VodItem
+import top.yogiczy.mytv.data.entities.VodPlayLine
+import top.yogiczy.mytv.data.entities.VodSource
+import top.yogiczy.mytv.data.entities.VodSourceLoadResult
+import top.yogiczy.mytv.data.entities.VodSourceType
+import top.yogiczy.mytv.data.repositories.FileCacheRepository
+import top.yogiczy.mytv.data.repositories.vod.parser.MacCmsVodParser
+import top.yogiczy.mytv.data.repositories.vod.parser.VodParser
+import top.yogiczy.mytv.data.repositories.vod.parser.dedupKey
+import top.yogiczy.mytv.data.repositories.vod.spider.SpiderVodRepository
+import top.yogiczy.mytv.data.utils.Constants
+import top.yogiczy.mytv.ui.utils.SP
+import top.yogiczy.mytv.utils.Logger
+import java.util.concurrent.TimeUnit
+
+/**
+ * 点播源获取
+ * 复用全局网络闸门（最多 6 路并发）与本地文件缓存，解析全部在 Default 线程执行
+ */
+class VodRepository {
+    private val log = Logger.create(javaClass.simpleName)
+
+    private companion object {
+        /** 分集缓存最多保留的影片数量 */
+        const val VOD_PLAY_LINE_CACHE_SIZE = 30
+
+        /**
+         * 分集缓存有效期（毫秒）
+         * 采集站的线路（尤其 m3u8 直链）往往几小时就失效，缓存过久会在「隔几天再点同一部」时
+         * 返回已死的线路，触发全线路失败后一遍遍换线；30 分钟折中，既避免短时间重复搜索，又不至于长期返回过期线路
+         */
+        const val VOD_PLAY_LINE_CACHE_TTL_MS = 30 * 60 * 1000L
+
+        /** 分集缓存条目：结果 + 写入时间戳，用于过期判定 */
+        private data class PlayLineCacheEntry(
+            val lines: List<VodPlayLine>,
+            val timestamp: Long,
+        )
+
+        /**
+         * 分集结果进程内缓存（所有仓库实例共享）
+         * 同一部影片重复打开详情页时不再重复搜索与拉取详情；容量超限整体清空，避免长期占内存
+         */
+        val playLineCache =
+            java.util.concurrent.ConcurrentHashMap<String, PlayLineCacheEntry>()
+    }
+
+    /**
+     * 点播源请求客户端：显式设置连接/读取/整体超时，
+     * 避免电视端弱网时单次请求长时间挂起
+     */
+    private val client by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .callTimeout(12, TimeUnit.SECONDS)
+            .build()
+    }
+
+    /**
+     * spider 站点的隔离执行作用域
+     *
+     * 第三方 spider 内部是纯阻塞调用，不响应协程取消（见 SpiderRuntime.call 的说明），
+     * 若直接在聚合搜索的协程里调用，一个卡住的站点会把整条搜索流程（含后续 JSON 接口）一起拖住。
+     * 放到独立作用域里执行、宿主只等自己的预算，影响就被关在这一个站点的超时内。
+     */
+    private val spiderSearchScope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.Default) }
+
+    /**
+     * 每个点播源使用独立缓存文件，避免多个源互相覆盖
+     */
+    private class VodCache(fileName: String) : FileCacheRepository(fileName) {
+        suspend fun load(cacheTime: Long, fetchOp: suspend () -> String): String =
+            getOrRefresh(cacheTime, fetchOp)
+    }
+
+    private fun String.cacheFileName() = "vod_${hashCode()}.txt"
+
+    /**
+     * 获取点播源配置文本（优先使用未过期的本地缓存）
+     */
+    private suspend fun fetch(url: String): String = withContext(Dispatchers.IO) {
+        log.d("获取远程点播源: $url")
+
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", SP.videoPlayerUserAgent)
+            .build()
+
+        try {
+            // 走全局网络闸门（最多 6 路并发），防止并发请求过多导致低内存设备 OOM
+            AppGlobal.networkSemaphore.withPermit {
+                with(client.newCall(request).execute()) {
+                    if (!isSuccessful) throw Exception("获取远程点播源失败: $code")
+
+                    body!!.string()
+                }
+            }
+        } catch (ex: Exception) {
+            log.e("获取远程点播源失败", ex)
+            throw Exception("获取远程点播源失败，请检查网络连接", ex)
+        }
+    }
+
+    /**
+     * 加载点播源：拉取配置 → 识别格式 → 解析接口列表
+     * 任何异常都以 Exception 抛出，由调用方兜底提示，绝不导致闪退
+     *
+     * @param offerLiveHint 解析成功后是否排队「配置内含直播源」确认提示。
+     *        只有设置页的「添加/加载点播源」需要询问；聚合搜索批量加载接口列表时传 false，
+     *        避免用户只是想搜片就被弹窗打断。
+     */
+    suspend fun getVodSource(
+        source: VodSource,
+        cacheTime: Long = Constants.VOD_SOURCE_CACHE_TIME,
+        offerLiveHint: Boolean = true,
+    ): VodSourceLoadResult = withContext(Dispatchers.Default) {
+        val url = source.url.trim()
+        if (url.isBlank()) throw Exception("点播源地址为空")
+
+        try {
+            val sourceData = loadSourceText(url, cacheTime)
+
+            // 按返回内容自动识别格式，识别不出时给出明确的支持范围
+            val parser = VodParser.instances.firstOrNull {
+                runCatching { it.isSupport(url, sourceData) }.getOrDefault(false)
+            } ?: throw Exception(
+                "不支持的点播源格式，支持：苹果CMS JSON/XML 接口、TVBox 单仓/多仓配置" +
+                        "（含 type=0 XML 站点与实验性 spider）、m3u/m3u8 列表"
+            )
+
+            // 多仓展开需要继续拉取子配置，统一走带缓存 + 并发闸门的 fetcher
+            val fetcher: suspend (String) -> String = { childUrl ->
+                loadSourceText(childUrl, cacheTime)
+            }
+            val parseResult = parser.parseApiList(url, sourceData, fetcher)
+            if (parseResult.apiList.isEmpty()) {
+                throw Exception(parseResult.detail.ifBlank { "未解析到可用点播接口" })
+            }
+
+            log.i("解析点播源完成：${parser.sourceType.title}，${parseResult.detail}")
+
+            // 配置自带 lives（直播源）：回写到该点播源上，并在需要时排队一次确认提示。
+            // 这里只做提示入队，真正的「加入直播源历史 + 切换」由用户在弹窗里确认后执行
+            if (offerLiveHint && parseResult.liveUrlList.isNotEmpty()) {
+                runCatching { VodLiveSourceLinker.onVodSourceLoaded(url, parseResult.liveUrlList) }
+                    .onFailure { log.e("直播源提示入队失败", it) }
+            }
+
+            VodSourceLoadResult(
+                type = parser.sourceType,
+                apiList = parseResult.apiList,
+                detail = parseResult.detail,
+                // 默认不参与搜索的网盘站点单独带出：设置页要据此显示「N 个网盘站点默认不参与搜索」
+                excludedPanApiList = parseResult.excludedPanApiList,
+                // 配置内声明的直播源地址：设置页据此提示「是否添加为当前直播源」
+                liveUrlList = parseResult.liveUrlList,
+            )
+        } catch (ex: Exception) {
+            log.e("加载点播源失败", ex)
+            throw Exception(ex.message ?: "加载点播源失败，请检查地址与网络", ex)
+        }
+    }
+
+    /**
+     * 加载源配置文本（优先未过期的本地缓存）
+     * 多仓内的子仓配置同样按 url 独立缓存，避免每次搜索都重新拉取全部仓库
+     */
+    private suspend fun loadSourceText(url: String, cacheTime: Long): String =
+        VodCache(url.cacheFileName()).load(cacheTime) { fetch(url) }
+
+    /**
+     * 点播搜索（供后续聚合搜索复用）
+     * 单个接口失败时静默返回空列表，不影响其他源
+     */
+    suspend fun searchVodList(
+        api: VodApi,
+        keyword: String,
+        page: Int = 1,
+    ): List<VodItem> = withContext(Dispatchers.Default) {
+        try {
+            // TVBox type=3 第三方 spider（实验性）：不请求 HTTP 接口，走反射桥接层，
+            // 该层已做全链路兜底，失败只会返回空列表并标记站点不可用
+            if (api.type == VodSourceType.TVBOX_SPIDER) {
+                return@withContext SpiderVodRepository.search(api, keyword, page)
+            }
+
+            val parser = VodParser.instances.firstOrNull { it.sourceType == api.type }
+                ?: throw Exception("不支持的点播格式")
+
+            val sourceData = fetch(parser.buildListUrl(api, keyword, page))
+            var itemList = parser.parseVodList(api, sourceData)
+
+            // 部分苹果CMS站点的 ac=videolist 搜不到内容或不带播放地址，回退 ac=detail 再试一次；
+            // 兜底请求失败时保留主请求的结果，不影响本次搜索
+            if (itemList.isEmpty() || itemList.all { it.playUrl.isBlank() }) {
+                parser.buildFallbackListUrl(api, keyword, page)?.let { fallbackUrl ->
+                    itemList = runCatching { parser.parseVodList(api, fetch(fallbackUrl)) }
+                        .getOrNull()?.takeIf { it.isNotEmpty() } ?: itemList
+                }
+            }
+
+            // m3u 类源没有服务端搜索接口，按片名在本地过滤
+            if (api.type == VodSourceType.M3U) {
+                itemList.filter { it.name.contains(keyword, ignoreCase = true) }
+            } else {
+                itemList
+            }
+        } catch (ex: Exception) {
+            log.e("点播搜索失败: ${api.url}", ex)
+            emptyList()
+        }
+    }
+
+    /**
+     * spider 站点搜索（隔离执行）
+     *
+     * 把第三方 spider 的阻塞调用放到 [spiderSearchScope] 里跑，宿主只等 [budgetMs]：
+     * 超时后立即返回空结果，卡住的站点最多浪费它自己的预算，不会拖住后续 JSON 接口；
+     * 超时时尽力取消，若第三方代码不响应取消则由它自己（OkHttp callTimeout）结束。
+     */
+    private suspend fun searchSpiderIsolated(
+        api: VodApi,
+        keyword: String,
+        page: Int,
+        budgetMs: Long,
+    ): List<VodItem> {
+        if (budgetMs <= 0) return emptyList()
+
+        val deferred = spiderSearchScope.async { searchVodList(api, keyword, page) }
+        return try {
+            val result = withTimeoutOrNull(budgetMs) { deferred.await() }
+            if (result == null) deferred.cancel()
+            result.orEmpty()
+        } catch (ex: CancellationException) {
+            deferred.cancel()
+            throw ex
+        }
+    }
+
+    /**
+     * 清除指定点播源的本地缓存
+     */
+    fun clearCache(source: VodSource) {
+        try {
+            VodCache(source.url.cacheFileName()).clearCache()
+        } catch (ex: Exception) {
+            log.e("清除点播源缓存失败", ex)
+        }
+    }
+
+    /**
+     * 取走「站点不可用」提示（spider 加载失败、XML 规则站点不支持等）
+     * 这些失败只记录在提示里，由界面在搜索结束后展示，不影响其它点播源
+     */
+    fun consumeUnavailableTip(): String? = listOfNotNull(
+        SpiderVodRepository.consumeUnavailableTip(),
+        VodSiteTips.consume(),
+    ).joinToString("；").ifBlank { null }
+
+    /**
+     * 取走「站点不可用」汇总（按原因分类 + 明细）
+     *
+     * 详情页用它把「线路为什么变少」如实告诉用户：结果区只显示一行统计，
+     * 明细交给「信息键」查看，既不多占屏幕也不打断遥控器焦点链。
+     */
+    internal fun consumeUnavailableSummary(): VodSiteUnavailableSummary? {
+        val issues = SpiderVodRepository.consumeUnavailableIssues() + VodSiteTips.consumeIssues()
+        return VodSiteUnavailableSummary(issues).takeIf { it.total > 0 }
+    }
+
+    /**
+     * 拉取全部点播源的接口列表（命中本地缓存时不产生网络请求）
+     * 单个源加载失败/超时静默跳过，不影响其它源
+     */
+    private suspend fun loadSearchApiList(): List<VodApi> = coroutineScope {
+        VodSourceRepository.getSourceList().map { source ->
+            async {
+                runCatching {
+                    withTimeoutOrNull(Constants.VOD_SOURCE_LOAD_TIMEOUT) {
+                        // 聚合搜索只是取接口列表，不打扰用户：不带出「内含直播源」提示
+                        getVodSource(source, offerLiveHint = false)
+                    }
+                }.getOrNull()?.apiList.orEmpty()
+            }
+        }.awaitAll().flatten().distinctBy {
+            // 去重键：spider 站点按「包地址+类名」，其余按归一化接口地址
+            it.dedupKey()
+        }.let { apiList ->
+            // 聚合搜索入口再做一次兜底过滤：解析层已按开关剔除网盘站点，
+            // 这里覆盖「历史缓存里仍带网盘接口」等情况，保证开关变化后新状态立即生效
+            val split = VodPanPolicy.splitForSearch(apiList, SP.vodPanSearchEnable)
+            if (split.excludedPan.isNotEmpty()) {
+                log.i("网盘站点默认不参与搜索，已剔除 ${split.excludedPan.size} 个接口")
+            }
+            split.searchable
+        }
+    }
+
+    /**
+     * 聚合搜索（流式，边搜边出）
+     *
+     * 分阶段：
+     * 1. 取接口列表（命中缓存时无网络请求），按「当前选中源 → 历史命中率/最近命中」排序后分配名额：
+     *    HTTP 接口（苹果CMS JSON/XML、m3u）优先占满名额，spider 站点只保留
+     *    [Constants.VOD_SEARCH_SPIDER_MAX_API] 个尾巴名额（详见 [VodSearchApiRanking.selectForSearch]）；
+     * 2. HTTP 车道：固定 [Constants.VOD_SEARCH_CONCURRENCY]（6 个，与全局闸门 Semaphore(6) 对齐）个 worker
+     *    从同一个队列流式领取接口，谁先结束谁先领下一个；单接口预算 [Constants.VOD_SEARCH_TIMEOUT]（3 秒），
+     *    慢接口只占用自己那一个 worker，不会拖住同批其它接口（详见 [runVodSearchPool]）；
+     * 3. 任一接口返回就把条目并入累积列表并立刻发一次归并快照（同一部影片按片名+年份合并线路），
+     *    调用方无需等全部接口完成即可渲染、操作；
+     * 4. 总耗时上限 [Constants.VOD_SEARCH_TOTAL_TIMEOUT]（15 秒），到点停止发起新接口，已到的结果照常展示；
+     * 5. spider 车道排在 HTTP 接口之后，只用剩余预算，且串行 + 独立作用域执行：
+     *    第三方 spider 内部是不响应协程取消的阻塞调用，放在独立作用域里等超时，
+     *    卡住的站点不会拖住整条搜索流程；
+     * 6. 本次命中情况写回 SP，供下次搜索排序（写失败不影响结果）。
+     *
+     * 单个接口失败/超时/解析异常都被静默跳过，绝不抛出异常导致闪退。
+     */
+    fun searchVodListAggregatedFlow(
+        keyword: String,
+        page: Int = 1,
+    ): Flow<List<VodAggregatedItem>> = channelFlow {
+        val searchKeyword = keyword.trim()
+        if (searchKeyword.isBlank()) {
+            send(emptyList())
+            return@channelFlow
+        }
+
+        // 1. 接口列表 + 优先级排序 + 名额分配
+        val apiList = runCatching { loadSearchApiList() }.getOrElse { emptyList() }
+        if (apiList.isEmpty()) {
+            log.w("聚合搜索跳过：没有可用的点播接口")
+            send(emptyList())
+            return@channelFlow
+        }
+        val orderedApiList = VodSearchApiRanking.selectForSearch(
+            sortedApiList = VodSearchApiRanking.sortByPriority(apiList, SP.vodSourceUrl),
+            maxApi = Constants.VOD_SEARCH_MAX_API,
+            spiderMaxApi = Constants.VOD_SEARCH_SPIDER_MAX_API,
+        )
+        val httpApiList = orderedApiList.filter { it.type != VodSourceType.TVBOX_SPIDER }
+        val spiderApiList = orderedApiList.filter { it.type == VodSourceType.TVBOX_SPIDER }
+
+        // 2~4. 并发搜索 + 增量归并 + 总耗时上限
+        val mergedItemList = mutableListOf<VodItem>()
+        val mergeMutex = Mutex()
+        val hitMap = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+
+        // 剩余预算的判定基准：总耗时上限从开始搜索时算起
+        val deadline = System.currentTimeMillis() + Constants.VOD_SEARCH_TOTAL_TIMEOUT
+
+        /**
+         * 搜索单个接口并把结果并入累积列表
+         * 单接口超时按「无结果」处理；协程取消原样抛出，避免把「换关键词」误判成接口无结果
+         * @param budgetMs 本次允许使用的毫秒数（不超过单接口预算，也不超过总预算剩余）
+         */
+        suspend fun searchOne(api: VodApi, budgetMs: Long) {
+            val itemList = try {
+                if (api.type == VodSourceType.TVBOX_SPIDER) {
+                    // spider 走隔离作用域：第三方阻塞调用不响应取消，只等预算，不拖住整条搜索
+                    searchSpiderIsolated(api, searchKeyword, page, budgetMs)
+                } else {
+                    withTimeoutOrNull(budgetMs) { searchVodList(api, searchKeyword, page) }.orEmpty()
+                }
+            } catch (ex: CancellationException) {
+                // 上层取消（离开界面/换关键词）必须原样抛出，不能当成「该接口无结果」
+                throw ex
+            } catch (ex: Exception) {
+                log.e("聚合搜索单接口失败: ${api.url}", ex)
+                emptyList()
+            }
+
+            hitMap[VodSearchApiRanking.keyOf(api)] = itemList.isNotEmpty()
+            if (itemList.isEmpty()) return
+
+            // 归并与发送都在锁内完成，保证快照顺序与累积列表一致
+            mergeMutex.withLock {
+                mergedItemList.addAll(itemList)
+                send(VodMerger.merge(mergedItemList))
+            }
+        }
+
+        runCatching {
+            withTimeoutOrNull(Constants.VOD_SEARCH_TOTAL_TIMEOUT) {
+                // HTTP 车道：流式 worker 池，慢接口/超时接口只占用自己那一个 worker
+                runVodSearchPool(
+                    apiList = httpApiList,
+                    concurrency = Constants.VOD_SEARCH_CONCURRENCY,
+                    deadline = deadline,
+                    searchOne = { api, budgetMs -> searchOne(api, budgetMs) },
+                )
+
+                // spider 车道：只吃 HTTP 车道用剩的预算，逐个串行执行
+                for (api in spiderApiList) {
+                    val remain = deadline - System.currentTimeMillis()
+                    if (remain <= 0) break
+                    searchOne(api, minOf(Constants.VOD_SEARCH_TIMEOUT, remain))
+                }
+            }
+        }.onFailure { ex ->
+            if (ex is CancellationException) throw ex
+            log.e("聚合搜索失败", ex)
+        }
+
+        // 5. 记录命中情况，供下次搜索按命中率优先
+        runCatching { VodSearchApiRanking.record(hitMap) }
+
+        // 6. 把命中的中文片名回流到拼音检索词库，让遥控器首字母检索「越用越准」（失败静默忽略）
+        runCatching {
+            VodSearchTitleIndex.recordTitles(mergedItemList.map { it.name })
+        }
+    }
+
+    /**
+     * 聚合搜索（一次性返回最终快照）
+     * 详情页等非交互场景直接复用流式实现，取最后一次归并结果；总耗时同样受上限约束
+     */
+    suspend fun searchVodListAggregated(
+        keyword: String,
+        page: Int = 1,
+    ): List<VodAggregatedItem> = withContext(Dispatchers.Default) {
+        runCatching {
+            searchVodListAggregatedFlow(keyword, page).lastOrNull().orEmpty()
+        }.getOrElse { ex ->
+            if (ex is CancellationException) throw ex
+            log.e("聚合搜索失败", ex)
+            emptyList()
+        }
+    }
+
+    /**
+     * 拉取「分集列表」：先聚合搜索定位影片，再并发拉取前几条线路的详情
+     *
+     * 两条解析路径都覆盖：
+     * 1. 苹果CMS / TVBox JSON 站点：`ac=detail` 返回的 `vod_play_from` + `vod_play_url`（XML 接口同样支持）；
+     * 2. TVBox 第三方 spider：`detailContent` 返回的 `vod_play_from/url` 按 flag 分线路。
+     *
+     * 单条线路失败只跳过该线路，最终返回可播放的线路集合，绝不抛异常。
+     *
+     * 一次性版：复用流式实现 [getVodPlayLinesFlow]，取最后一次累计快照。
+     * 详情页已改走流式（先到先播），本方法保留给需要一次性完整结果的调用方。
+     */
+    suspend fun getVodPlayLines(keyword: String): List<VodPlayLine> =
+        runCatching {
+            getVodPlayLinesFlow(keyword).lastOrNull().orEmpty()
+        }.getOrElse { ex ->
+            if (ex is CancellationException) throw ex
+            log.e("分集解析失败", ex)
+            emptyList()
+        }
+
+    /**
+     * 流式拉取「分集列表」：与 [getVodPlayLines] 逻辑一致，但改成分批返回累计快照。
+     *
+     * 为什么需要流式：详情页原先要等「聚合搜索 + 前 N 条线路的 ac=detail 全部拉完」才一次性显示，
+     * 电影类（1 集）也要陪等 6 条线路全跑完，白等好几秒。改成逐条 emit 后：
+     * - 第一条线路的详情一返回，立即 emit 含 1 条线路的快照，详情页马上能显示选集并起播；
+     * - 后续线路边拉边补，emit 后续累计快照，详情页增量追加线路，不打断已选中的焦点与测速。
+     *
+     * 单条线路失败/超时静默跳过，不影响已 emit 的线路；调用方取消（离开详情页）时 channelFlow 自动终止。
+     */
+    fun getVodPlayLinesFlow(keyword: String): Flow<List<VodPlayLine>> = channelFlow {
+        val searchKeyword = keyword.trim()
+        if (searchKeyword.isBlank()) return@channelFlow
+
+        // 缓存命中：一次性发完整结果（无需流式，本身就是即时返回）
+        playLineCache[searchKeyword]?.let { entry ->
+            if (System.currentTimeMillis() - entry.timestamp <= VOD_PLAY_LINE_CACHE_TTL_MS) {
+                send(entry.lines)
+                return@channelFlow
+            }
+            playLineCache.remove(searchKeyword)
+        }
+
+        // 1. 先聚合搜索定位影片（复用一次性搜索，这一步是定位目标影片的必经之路）
+        val aggregated = searchVodListAggregated(searchKeyword)
+        val target = aggregated.firstOrNull {
+            VodMerger.cleanName(it.name) == VodMerger.cleanName(searchKeyword)
+        } ?: aggregated
+            .filter { VodMerger.isTitleMatch(it.name, searchKeyword) }
+            .minByOrNull { it.name.length }
+            ?: run {
+                send(emptyList())
+                return@channelFlow
+            }
+
+        val sourceLines = target.lines.take(Constants.VOD_DETAIL_MAX_LINE)
+
+        // 2. 逐条并发拉详情，但每完成一条立即 emit 累计快照（不等 awaitAll 全完成）
+        val result = mutableListOf<VodPlayLine>()
+        coroutineScope {
+            sourceLines.forEach { line ->
+                val detail = async {
+                    runCatching {
+                        withTimeoutOrNull(Constants.VOD_DETAIL_TIMEOUT) {
+                            getVodDetail(line)
+                        }
+                    }.getOrNull()
+                }.await()
+
+                // 一条来源线路可能解析出多个播放组（苹果CMS from / spider flag），逐个展平并入
+                detail?.lines.orEmpty()
+                    .filter { it.episodes.isNotEmpty() }
+                    .forEach { playLine ->
+                        result.add(
+                            VodPlayLine(
+                                name = listOf(
+                                    line.apiName.ifBlank { line.apiUrl },
+                                    playLine.name,
+                                ).filter { it.isNotBlank() }.joinToString(" · "),
+                                episodes = playLine.episodes,
+                                pan = line.pan,
+                            )
+                        )
+                    }
+
+                // 每完成一条线路，就把当前累计结果发出去，让详情页「先到先播」
+                send(result.toList())
+            }
+        }
+
+        log.i("分集解析完成：《${target.name}》${result.size} 条线路")
+        // 命中结果写回进程内缓存（与一次性方法共用同一缓存，后续直接复用）
+        if (result.isNotEmpty()) {
+            if (playLineCache.size >= VOD_PLAY_LINE_CACHE_SIZE) playLineCache.clear()
+            playLineCache[searchKeyword] =
+                PlayLineCacheEntry(result, System.currentTimeMillis())
+        }
+    }
+
+    /**
+     * 拉取单条线路的分集详情
+     * spider 走 detailContent；m3u 源本身只有单集；其余按苹果CMS 的 ac=detail 解析
+     */
+    suspend fun getVodDetail(item: VodItem): VodDetail = withContext(Dispatchers.Default) {
+        runCatching { loadVodDetail(item) }.getOrElse {
+            log.e("获取分集失败：${item.name}（${item.apiName}）", it)
+            VodDetail(item = item)
+        }
+    }
+
+    private suspend fun loadVodDetail(item: VodItem): VodDetail {
+        // 1. 第三方 spider 站点：detailContent → 按 flag 分线路
+        if (item.sourceType == VodSourceType.TVBOX_SPIDER) {
+            if (item.vodId.isBlank()) return VodDetail(item = item)
+
+            val api = VodApi(
+                name = item.apiName,
+                url = item.apiUrl,
+                type = item.sourceType,
+                spiderClass = item.spiderClass,
+                ext = item.ext,
+            )
+            val spiderDetail = SpiderVodRepository.detail(api, item.vodId)
+                ?: return VodDetail(item = item)
+
+            val lineList = spiderDetail.episodes
+                .filter { it.url.isNotBlank() }
+                .groupBy { it.flag.ifBlank { "线路" } }
+                .map { (flag, episodes) ->
+                    VodPlayLine(
+                        name = flag,
+                        episodes = episodes.map { VodEpisode(name = it.name, url = it.url) },
+                        pan = item.pan,
+                    )
+                }
+
+            return VodDetail(item = spiderDetail.item, lines = lineList)
+        }
+
+        // 2. m3u 列表源：一条地址就是一集，没有服务端分集接口
+        if (item.sourceType == VodSourceType.M3U) {
+            return VodDetail(
+                item = item,
+                lines = listOf(
+                    VodPlayLine(
+                        name = item.apiName.ifBlank { "M3U列表" },
+                        episodes = listOf(VodEpisode(name = "正片", url = item.playUrl)),
+                        pan = item.pan,
+                    )
+                ),
+            )
+        }
+
+        // 3. 苹果CMS JSON / XML（含 TVBox type=1 站点）：ac=detail 查询分集
+        val api = VodApi(
+            name = item.apiName,
+            url = item.apiUrl,
+            type = item.sourceType,
+            spiderClass = item.spiderClass,
+        )
+        val detailUrl = MacCmsVodParser().buildDetailUrl(api, item.vodId, item.name)
+        val detailData = runCatching { fetch(detailUrl) }.getOrNull().orEmpty()
+
+        val lineList = if (detailData.isBlank()) {
+            emptyList()
+        } else {
+            MacCmsVodParser().parseVodDetail(detailData)
+        }
+
+        // 4. 兜底：详情接口拿不到分集时，把搜索阶段带回的首集直链当成单集线路，保证还能播
+        if (lineList.isEmpty() && item.playUrl.isNotBlank()) {
+            return VodDetail(
+                item = item,
+                lines = listOf(
+                    VodPlayLine(
+                        name = item.apiName.ifBlank { "线路" },
+                        episodes = listOf(VodEpisode(name = "正片", url = item.playUrl)),
+                        pan = item.pan,
+                    )
+                ),
+            )
+        }
+
+        return VodDetail(item = item, lines = lineList)
+    }
+}
+
+/**
+ * 聚合搜索的流式调度（worker 池）
+ *
+ * 旧的「首发 6 个 + 后续每批 10 个，一批跑完再开下一批」有两个结构性问题：
+ * 1. 批栅栏：只要批里有 1 个接口吃满 5 秒超时，同批其它早已返回的接口也要等它，
+ *    10 秒预算内最多只能真实执行 2 批（约 16 个）接口，40 个名额形同虚设；
+ * 2. 慢接口挤占：spider 站点这类高失败接口会把整批拖住，排在后面的 JSON 接口根本轮不到。
+ *
+ * 现在改成固定 [concurrency] 个 worker（与全局网络闸门 Semaphore(6) 对齐）从同一个队列里领取：
+ * 谁先结束谁先领下一个，慢接口只占用自己那一个 worker，与实际网络耗时无关。
+ * 每个接口的预算取「单接口预算」与「总预算剩余」的较小值，保证尾部接口不会让总耗时失控。
+ *
+ * @param deadline 总预算的绝对截止时间（毫秒时间戳）
+ * @param perApiTimeout 单接口预算上限
+ * @param now 取当前时间（单测注入假时钟用）
+ * @param searchOne 执行单个接口，budgetMs 为本次允许使用的毫秒数
+ */
+internal suspend fun runVodSearchPool(
+    apiList: List<VodApi>,
+    concurrency: Int,
+    deadline: Long,
+    perApiTimeout: Long = Constants.VOD_SEARCH_TIMEOUT,
+    now: () -> Long = { System.currentTimeMillis() },
+    searchOne: suspend (api: VodApi, budgetMs: Long) -> Unit,
+) = coroutineScope {
+    if (apiList.isEmpty()) return@coroutineScope
+
+    // 线程安全队列：多个 worker 并发领取，保证一个接口只会被执行一次
+    val queue = java.util.concurrent.ConcurrentLinkedQueue(apiList)
+    val workerCount = concurrency.coerceIn(1, apiList.size)
+
+    repeat(workerCount) {
+        launch {
+            while (true) {
+                val remain = deadline - now()
+                if (remain <= 0) return@launch
+                val api = queue.poll() ?: return@launch
+                searchOne(api, minOf(perApiTimeout, remain))
+            }
+        }
+    }
+}
+
+/**
+ * 点播接口搜索优先级
+ *
+ * 目的：让「更可能命中」的接口先拿到全局并发许可（Semaphore(6)），使首个结果尽量早出现。
+ * 排序依据：① 当前选中的点播源优先；② 其余按历史命中率、最近命中时间降序；③ 从未命中的接口排最后。
+ * 命中记录持久化在 SP（最多 200 条，超出丢弃最久未命中的记录），读写全部 runCatching 兜底。
+ */
+internal object VodSearchApiRanking {
+    /** SP 中最多保留的接口统计条数 */
+    private const val MAX_STAT_SIZE = 200
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+
+    /** 统计写入锁：搜索、详情页等多个协程都可能回写 */
+    private val writeLock = Any()
+
+    /** 单个接口的命中统计 */
+    @Serializable
+    private data class Stat(
+        /** 有结果的次数 */
+        val hit: Int = 0,
+        /** 无结果的次数 */
+        val miss: Int = 0,
+        /** 最近一次命中的时间戳（毫秒） */
+        val lastHitAt: Long = 0L,
+    ) {
+        /** 命中率（0~1），无记录时为 0 */
+        val hitRate: Double get() = if (hit + miss <= 0) 0.0 else hit.toDouble() / (hit + miss)
+    }
+
+    /** 接口唯一 key：spider 站点共用同一个包地址，必须带上格式与类名 */
+    fun keyOf(api: VodApi): String = "${api.type}|${api.url}|${api.spiderClass}"
+
+    /** 单个接口的命中摘要（供「源健康度」面板展示，只读） */
+    data class ApiHitSummary(
+        val url: String,
+        val hit: Int,
+        val miss: Int,
+        val hitRate: Double,
+    )
+
+    /**
+     * 读取全部接口的命中统计摘要，按命中率降序（供「源健康度」面板展示）
+     * 数据损坏时返回空表，绝不崩溃
+     */
+    fun summary(): List<ApiHitSummary> = load().map { (key, stat) ->
+        // key 形如 "type|url|spiderClass"，取第 2 段作为展示地址
+        val url = key.split("|").getOrNull(1).orEmpty()
+        ApiHitSummary(url = url, hit = stat.hit, miss = stat.miss, hitRate = stat.hitRate)
+    }.sortedByDescending { it.hitRate }
+
+    /** 读取统计（数据损坏时返回空表，绝不崩溃） */
+    private fun load(): Map<String, Stat> = runCatching {
+        val raw = SP.vodSearchApiStatJson
+        if (raw.isBlank()) emptyMap() else json.decodeFromString<Map<String, Stat>>(raw)
+    }.getOrDefault(emptyMap())
+
+    /**
+     * 按优先级排序（稳定排序，同分接口保持配置里的原始顺序）
+     */
+    fun sortByPriority(apiList: List<VodApi>, currentSourceUrl: String): List<VodApi> {
+        val stats = load()
+        val currentUrl = currentSourceUrl.trim()
+
+        fun groupOf(api: VodApi): Int = when {
+            // 当前选中的源优先：用户主动选过，命中概率通常最高
+            currentUrl.isNotBlank() && api.sourceUrl.trim() == currentUrl -> 0
+            // 历史上出过结果的接口次之
+            (stats[keyOf(api)]?.hit ?: 0) > 0 -> 1
+            else -> 2
+        }
+
+        return apiList.sortedWith(
+            compareBy<VodApi> { groupOf(it) }
+                .thenByDescending { stats[keyOf(it)]?.hitRate ?: 0.0 }
+                .thenByDescending { stats[keyOf(it)]?.lastHitAt ?: 0L }
+        )
+    }
+
+    /**
+     * 按「HTTP 接口优先、spider 站点限量」分配搜索名额
+     *
+     * 为什么需要它：TVBox 全量配置里 spider 站点（type=3）数量常是 JSON 接口的 2~3 倍，
+     * 且配置顺序通常把 spider 排在前面；直接按顺序截断 [maxApi] 个会让 spider 占满名额，
+     * 大量可用的 JSON 接口在 10 秒预算内永远轮不到（实测 325 站的配置：83 个 JSON 接口只有 9 个能进名单，
+     * 而 37 站的精简配置 12 个 JSON 接口全部能进）——表现就是「精简配置搜得到，全量配置反而搜不到」。
+     *
+     * spider 是实验性渠道（依赖第三方 jar、失败率高、单次调用可能吃满数秒），
+     * 因此只保留 [spiderMaxApi] 个尾巴名额，其余名额全部留给 HTTP 接口；
+     * 接口总数本来就少于名额时不裁剪，保持配置里的原始顺序与完整覆盖。
+     */
+    fun selectForSearch(
+        sortedApiList: List<VodApi>,
+        maxApi: Int,
+        spiderMaxApi: Int,
+    ): List<VodApi> {
+        if (maxApi <= 0) return emptyList()
+        if (sortedApiList.size <= maxApi) return sortedApiList
+
+        val spiderQuota = spiderMaxApi.coerceIn(0, maxApi)
+        val httpQuota = maxApi - spiderQuota
+
+        val httpApiList = sortedApiList.filter { it.type != VodSourceType.TVBOX_SPIDER }
+        val spiderApiList = sortedApiList.filter { it.type == VodSourceType.TVBOX_SPIDER }
+
+        val httpSelected = httpApiList.take(httpQuota)
+        // HTTP 接口不足时把空出来的名额补给 spider，避免名额浪费
+        val spiderCapacity = spiderQuota + (httpQuota - httpSelected.size)
+        val spiderSelected = spiderApiList.take(spiderCapacity.coerceAtMost(maxApi - httpSelected.size))
+
+        return httpSelected + spiderSelected
+    }
+
+    /**
+     * 记录一次搜索结果：key 为 [keyOf]，value 为本次是否有结果
+     * 只写一次 SP（整表序列化），失败时静默忽略
+     */
+    fun record(hitMap: Map<String, Boolean>) = synchronized(writeLock) {
+        if (hitMap.isEmpty()) return@synchronized
+        runCatching {
+            val stats = load().toMutableMap()
+            val now = System.currentTimeMillis()
+            hitMap.forEach { (key, hit) ->
+                val old = stats[key] ?: Stat()
+                stats[key] = if (hit) {
+                    old.copy(hit = old.hit + 1, lastHitAt = now)
+                } else {
+                    old.copy(miss = old.miss + 1)
+                }
+            }
+
+            // 超出上限时按「最近命中时间」保留最新的记录，避免 SP 无限膨胀
+            val trimmed = if (stats.size > MAX_STAT_SIZE) {
+                stats.entries.sortedByDescending { it.value.lastHitAt }
+                    .take(MAX_STAT_SIZE)
+                    .associate { it.key to it.value }
+            } else {
+                stats
+            }
+            SP.vodSearchApiStatJson = json.encodeToString(trimmed)
+        }
+    }
+}

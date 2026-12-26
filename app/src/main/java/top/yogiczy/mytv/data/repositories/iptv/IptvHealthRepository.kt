@@ -1,0 +1,182 @@
+package top.yogiczy.mytv.data.repositories.iptv
+
+import android.content.Context
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import top.yogiczy.mytv.AppGlobal
+import top.yogiczy.mytv.data.local.IptvHealth
+import top.yogiczy.mytv.data.local.IptvHealthDao
+import top.yogiczy.mytv.data.local.IptvHealthDatabase
+import top.yogiczy.mytv.data.utils.Constants
+import top.yogiczy.mytv.ui.utils.SP
+import top.yogiczy.mytv.utils.Logger
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+
+/**
+ * 直播源（线路）健康分仓库
+ *
+ * 规则：
+ * - 每条线路初始 100 分，超时（探活失败、加载超时、播放卡顿）扣 30 分，最低 0 分；
+ * - 播放成功 / 探活成功恢复 10 分，最高 100 分；
+ * - 分数低于 40 分的线路自动沉底（排到线路列表最后），不再优先被选中；
+ * - 分数持久化在本地 Room 数据库，内存中保留一份镜像，主线程只读内存、不做任何磁盘/网络操作。
+ */
+object IptvHealthRepository {
+    private val log = Logger.create("IptvHealthRepository")
+
+    /** 内存分数镜像：主线程排序/读分只访问这里，避免主线程碰磁盘 */
+    private val scoreCache = ConcurrentHashMap<String, Int>()
+
+    /** 写库串行化，避免同一条线路并发写入乱序 */
+    private val writeMutex = Mutex()
+
+    @Volatile
+    private var dao: IptvHealthDao? = null
+
+    /** 探活专用客户端：严格 3 秒超时，失败即扣分，不长时间挂起 */
+    private val client by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(Constants.LIVE_HEALTH_PROBE_TIMEOUT, TimeUnit.MILLISECONDS)
+            .readTimeout(Constants.LIVE_HEALTH_PROBE_TIMEOUT, TimeUnit.MILLISECONDS)
+            .callTimeout(Constants.LIVE_HEALTH_PROBE_TIMEOUT, TimeUnit.MILLISECONDS)
+            .build()
+    }
+
+    /**
+     * 初始化数据库（Application 启动时调用，仅建立实例，不做磁盘 IO）
+     */
+    fun init(context: Context) {
+        runCatching {
+            dao = IptvHealthDatabase.getInstance(context).iptvHealthDao()
+        }.onFailure {
+            log.e("初始化直播源健康分数据库失败", it)
+        }
+    }
+
+    /**
+     * 从数据库加载历史健康分到内存镜像（IO 线程执行，失败静默跳过）
+     */
+    suspend fun preload() = withContext(Dispatchers.IO) {
+        runCatching {
+            dao?.getAll()?.forEach { scoreCache[it.url] = it.healthScore }
+            log.i("直播源健康分加载完成：${scoreCache.size}条")
+        }.onFailure {
+            log.e("加载直播源健康分失败", it)
+        }
+    }
+
+    /**
+     * 读取线路健康分（未记录过视为初始 100 分），纯内存读取
+     */
+    fun scoreOf(url: String): Int = scoreCache[url] ?: Constants.LIVE_HEALTH_INITIAL
+
+    /**
+     * 读取全部线路健康分快照（供「源健康度」面板展示），纯内存读取，只返回已记录过的线路
+     */
+    fun snapshot(): Map<String, Int> = scoreCache.toMap()
+
+    /**
+     * 线路是否已低于沉底阈值
+     */
+    fun isSunk(url: String): Boolean = scoreOf(url) < Constants.LIVE_HEALTH_SINK_THRESHOLD
+
+    /**
+     * 按健康分对线路下标排序（稳定排序，主线程可直接调用，只读内存）
+     * 排序规则：未沉底（>=40 分）的线路排在前面，同组内按分数降序；低于 40 分的线路统一沉底
+     */
+    fun orderUrlIndices(urlList: List<String>): List<Int> =
+        urlList.indices.sortedWith(
+            compareByDescending<Int> { if (isSunk(urlList[it])) 0 else 1 }
+                .thenByDescending { scoreOf(urlList[it]) }
+        )
+
+    /**
+     * 播放成功：恢复健康分（异步写库）
+     */
+    suspend fun recordPlaySuccess(url: String) {
+        updateScore(url, Constants.LIVE_HEALTH_RECOVER_STEP)
+    }
+
+    /**
+     * 超时/卡顿：扣分（异步写库）
+     * @param reason 仅用于日志，便于排查是哪一类异常触发扣分
+     */
+    suspend fun recordTimeout(url: String, reason: String) {
+        log.w("直播源超时扣分（$reason）: ${scoreOf(url)} -> " +
+                "${(scoreOf(url) - Constants.LIVE_HEALTH_TIMEOUT_PENALTY).coerceAtLeast(0)} $url")
+        updateScore(url, -Constants.LIVE_HEALTH_TIMEOUT_PENALTY)
+    }
+
+    /**
+     * 线路探活：并发探测（实际并发受 AppGlobal.networkSemaphore 限制为最多 6 路）
+     * 通不过即扣分，探通恢复分数；单条线路异常只影响自己，绝不抛出
+     */
+    suspend fun probe(urlList: List<String>, excludeUrl: String? = null) =
+        withContext(Dispatchers.IO) {
+            val targets = urlList.filter { it.isNotBlank() && it != excludeUrl }.distinct()
+            if (targets.isEmpty()) return@withContext
+
+            coroutineScope {
+                targets.forEach { url ->
+                    launch {
+                        runCatching {
+                            AppGlobal.networkSemaphore.withPermit { isAlive(url) }
+                        }.onSuccess { alive ->
+                            if (alive) recordPlaySuccess(url)
+                            else recordTimeout(url, "探活超时")
+                        }.onFailure {
+                            // 探活失败属于预期内情况（源站限制/地址失效），只记日志不抛出
+                            log.e("直播源探活异常，静默跳过: $url", it)
+                            recordTimeout(url, "探活异常")
+                        }
+                    }
+                }
+            }
+        }
+
+    /**
+     * 单条线路连通性探测：请求播放地址并检查响应状态，不读取完整响应体
+     */
+    private fun isAlive(url: String): Boolean {
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", SP.videoPlayerUserAgent)
+            .build()
+
+        return client.newCall(request).execute().use { it.isSuccessful }
+    }
+
+    /**
+     * 分数变更：更新内存镜像并异步落库，失败只记日志（健康分只是辅助信息，绝不因此崩溃）
+     */
+    private suspend fun updateScore(url: String, delta: Int) {
+        if (url.isBlank()) return
+
+        withContext(Dispatchers.IO) {
+            runCatching {
+                writeMutex.withLock {
+                    val newScore = (scoreOf(url) + delta)
+                        .coerceIn(0, Constants.LIVE_HEALTH_INITIAL)
+                    scoreCache[url] = newScore
+                    dao?.upsert(
+                        IptvHealth(
+                            url = url,
+                            healthScore = newScore,
+                            updatedAt = System.currentTimeMillis(),
+                        )
+                    )
+                }
+            }.onFailure {
+                log.e("写入直播源健康分失败: $url", it)
+            }
+        }
+    }
+}

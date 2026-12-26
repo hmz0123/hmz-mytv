@@ -1,0 +1,308 @@
+package top.yogiczy.mytv.ui.screens.leanback.vod
+
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.tv.foundation.lazy.grid.TvGridCells
+import androidx.tv.foundation.lazy.grid.TvLazyVerticalGrid
+import androidx.tv.foundation.lazy.grid.itemsIndexed
+import top.yogiczy.mytv.data.entities.VodPlaybackRequest
+import top.yogiczy.mytv.ui.rememberLeanbackChildPadding
+import top.yogiczy.mytv.ui.screens.leanback.components.LeanbackActionButton
+import top.yogiczy.mytv.ui.screens.leanback.main.components.formatSpeed
+import top.yogiczy.mytv.ui.utils.handleLeanbackKeyEvents
+
+/** 选集面板每行集数 */
+private const val VOD_PANEL_EPISODE_COLUMNS = 6
+
+/**
+ * 点播选集面板（点播态下按菜单键/长按确认键呼出）
+ *
+ * 按键：方向键移动焦点、确认键立即起播该集、返回键关闭面板（由上层统一处理返回层级）。
+ * 焦点默认落在当前正在播放的集上，避免「打开面板不知道光标在哪」。
+ */
+@Composable
+fun LeanbackVodEpisodePanel(
+    request: VodPlaybackRequest,
+    onEpisodeSelect: (Int) -> Unit = {},
+    onRestart: () -> Unit = {},
+    onExitVod: () -> Unit = {},
+    onCycleSpeed: () -> Unit = {},
+    speed: Float = 1f,
+    modifier: Modifier = Modifier,
+) {
+    val childPadding = rememberLeanbackChildPadding()
+    val currentFocusRequester = remember { FocusRequester() }
+
+    // 焦点锚点：面板一出现就落在当前集上；懒加载节点需要等布局完成，重试若干帧
+    LaunchedEffect(request.episodeIndex, request.playUrl) {
+        for (i in 0 until 8) {
+            if (runCatching { currentFocusRequester.requestFocus() }.isSuccess) break
+            kotlinx.coroutines.delay(40)
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(Color(0xE6000000)),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(
+                    start = childPadding.start,
+                    end = childPadding.end,
+                    top = childPadding.top + 24.dp,
+                    bottom = childPadding.bottom + 12.dp,
+                ),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = request.title.ifBlank { "点播" },
+                    style = MaterialTheme.typography.headlineSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "正在播放：${request.currentEpisode.name}" +
+                            " · 确定键播放/暂停，左右键快进快退",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                LeanbackActionButton(text = "从头播放本集", onSelect = onRestart)
+                LeanbackActionButton(text = "倍速 ${formatSpeed(speed)}", onSelect = onCycleSpeed)
+                LeanbackActionButton(text = "退出点播", onSelect = onExitVod)
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                    text = if (request.hasMultipleEpisode) {
+                        "上下键可切换上一集/下一集，返回键关闭面板"
+                    } else {
+                        "当前线路只有一集，返回键关闭面板"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.align(Alignment.CenterVertically),
+                )
+            }
+
+            val episodes = request.episodes
+
+            if (episodes.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "当前线路没有分集信息（单集播放）",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else {
+                TvLazyVerticalGrid(
+                    columns = TvGridCells.Fixed(VOD_PANEL_EPISODE_COLUMNS),
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentPadding = PaddingValues(vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    itemsIndexed(episodes) { index, episode ->
+                        LeanbackVodPanelEpisodeItem(
+                            text = episode.name.ifBlank { "第${index + 1}集" },
+                            isPlaying = index == request.episodeIndex,
+                            focusRequester = if (index == request.episodeIndex) {
+                                currentFocusRequester
+                            } else {
+                                null
+                            },
+                            onSelect = { onEpisodeSelect(index) },
+                        )
+                    }
+                }
+            }
+
+            // 播放进度提示：让用户知道当前看到哪里（断点续播的入口在详情页）
+            Text(
+                text = "提示：退出后可继续上次播放位置；如需从头播放，按「从头播放本集」",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+/**
+ * 点播线路全部失败面板
+ *
+ * 只有「当前线路失败 → 自动换其它线路也全部失败」后才出现，
+ * 提供三个可操作入口：换线路（下一路线路）、选集（换集再试）、返回详情（回到首页详情页换片源）。
+ * 焦点一出现即落在「换线路」上，遥控器一次确认就能继续操作，不会停在不可交互的「播放失败」画面。
+ */
+@Composable
+fun LeanbackVodPlaybackFailedPanel(
+    request: VodPlaybackRequest,
+    onSwitchLine: () -> Unit = {},
+    onOpenEpisodePanel: () -> Unit = {},
+    onBackToDetail: () -> Unit = {},
+    modifier: Modifier = Modifier,
+) {
+    val childPadding = rememberLeanbackChildPadding()
+    val switchLineFocusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(request.title, request.playUrl) {
+        for (i in 0 until 8) {
+            if (runCatching { switchLineFocusRequester.requestFocus() }.isSuccess) break
+            kotlinx.coroutines.delay(40)
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(Color(0xE6000000)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier.padding(
+                start = childPadding.start,
+                end = childPadding.end,
+                top = childPadding.top,
+                bottom = childPadding.bottom,
+            ),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Text(
+                text = "播放失败",
+                style = MaterialTheme.typography.headlineMedium,
+                color = MaterialTheme.colorScheme.error,
+            )
+            Text(
+                text = "《${request.title.ifBlank { "该影片" }}》当前线路与其它备用线路都未能起播",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                text = "线路：${request.lineName.ifBlank { "未知" }}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                LeanbackActionButton(
+                    text = "换线路",
+                    focusRequester = switchLineFocusRequester,
+                    onSelect = onSwitchLine,
+                )
+                LeanbackActionButton(text = "选集", onSelect = onOpenEpisodePanel)
+                LeanbackActionButton(text = "返回详情", onSelect = onBackToDetail)
+            }
+
+            Text(
+                text = "提示：确定键=换线路，菜单键/长按确定=选集，返回键=回详情页",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+/**
+ * 选集条目：可聚焦 + 焦点高亮（主色背景 + 描边 + 1.05 倍微缩放）
+ */
+@Composable
+private fun LeanbackVodPanelEpisodeItem(
+    text: String,
+    isPlaying: Boolean,
+    focusRequester: FocusRequester?,
+    onSelect: () -> Unit,
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(
+        targetValue = if (isFocused) 1.05f else 1f,
+        label = "vodPanelEpisodeScale",
+    )
+
+    Box(
+        modifier = Modifier
+            .height(52.dp)
+            .scale(scale)
+            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+            .onFocusChanged { isFocused = it.isFocused }
+            .clip(RoundedCornerShape(8.dp))
+            .background(
+                when {
+                    isFocused -> MaterialTheme.colorScheme.primary
+                    isPlaying -> MaterialTheme.colorScheme.surfaceVariant
+                    else -> MaterialTheme.colorScheme.surface
+                }
+            )
+            .border(
+                width = 2.dp,
+                color = when {
+                    isFocused -> MaterialTheme.colorScheme.onPrimary
+                    isPlaying -> MaterialTheme.colorScheme.primary
+                    else -> Color.Transparent
+                },
+                shape = RoundedCornerShape(8.dp),
+            )
+            .focusable()
+            .handleLeanbackKeyEvents(onSelect = onSelect)
+            .padding(horizontal = 12.dp),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Text(
+            text = if (isPlaying) "▍$text" else text,
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (isFocused) MaterialTheme.colorScheme.onPrimary
+            else MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
