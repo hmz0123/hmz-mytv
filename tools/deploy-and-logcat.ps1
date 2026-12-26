@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    mytv-android 一键流程：安装 debug APK -> 冷启动主界面 -> 抓取 logcat。
+    mytv-android 一键流程：安装 dist\hmz-mytv-<版本>-debug.apk -> 冷启动主界面 -> 抓取 logcat。
 
 .DESCRIPTION
     步骤：
@@ -57,10 +57,15 @@ if (-not $Adb) {
 if (-not $Adb -or -not (Test-Path $Adb)) { Die "找不到 adb，请用 -Adb 指定路径（如 D:\Android\Sdk\platform-tools\adb.exe）" }
 
 # ---------- 2. 解析 APK ----------
+# 与 Gradle 统一产物规范保持一致：dist\hmz-mytv-<版本>-debug.apk（取最新一份）
 if (-not $Apk) {
-    $Apk = Join-Path (Split-Path $PSScriptRoot -Parent) "app\build\outputs\apk\debug\app-debug.apk"
+    $distDir = Join-Path (Split-Path $PSScriptRoot -Parent) "dist"
+    $latestDebug = Get-ChildItem $distDir -Filter "hmz-mytv-*-debug.apk" -ErrorAction SilentlyContinue |
+                   Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if ($latestDebug) { $Apk = $latestDebug.FullName }
 }
-if (-not (Test-Path $Apk)) { Die "找不到 APK：$Apk（先执行 gradlew assembleDebug）" }
+if (-not $Apk) { Die "找不到 APK：先执行 gradlew assembleDebug，产物统一位于 dist\hmz-mytv-<版本>-debug.apk" }
+if (-not (Test-Path $Apk)) { Die "找不到 APK：$Apk" }
 $Apk = (Resolve-Path $Apk).Path
 $apkInfo = Get-Item $Apk
 Info "APK      : $Apk"

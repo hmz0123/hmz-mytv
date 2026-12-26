@@ -15,6 +15,7 @@
 /.idea/other.xml
 .DS_Store
 /build
+/dist
 /captures
 .externalNativeBuild
 .cxx

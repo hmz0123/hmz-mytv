@@ -24,6 +24,10 @@ jobs:
           distribution: "zulu"
           java-version: "17"
 
+      # compileSdk 已升至 35，显式确保 CI 具备 android-35 平台（已安装时秒过）
+      - name: 安装 Android SDK Platform 35
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" "platforms;android-35"
+
       - name: 解码生成 jks
         run: echo "$KEYSTORE_BASE64" | base64 -di > app/keystore.jks
         env:
@@ -63,9 +67,7 @@ jobs:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
 
-      - name: 重命名应用
-        run: mv app/build/outputs/apk/release/app-release.apk "app/build/outputs/apk/release/hmz-mytv-${{ steps.version.outputs.version }}.apk"
-
+      # APK 命名与产物路径由 app/build.gradle.kts 统一定义，CI 直接从 dist/ 取规范包
       - name: Upload Release
         uses: ncipollo/release-action@v1
         with:
@@ -73,10 +75,17 @@ jobs:
           tag: ${{ github.ref_name }}
           token: ${{ secrets.GITHUB_TOKEN }}
           allowUpdates: false
-          artifacts: app/build/outputs/apk/release/hmz-mytv-${{ steps.version.outputs.version }}.apk
+          artifacts: dist/hmz-mytv-${{ steps.version.outputs.version }}.apk
           body: |
             hmz-mytv Android TV 聚合播放器 v${{ steps.version.outputs.version }}
 
+            ### 本次更新
+            - **播放器升级**：AndroidX Media3 / ExoPlayer 1.3.1 → 1.9.0，构建链同步升至 compileSdk 35、AGP 8.6.0；minSdk 26 / targetSdk 34 不变。电视端已完成直播、点播、4K 软解兜底与自动换线实机回归。
+            - **空安全适配**：适配 android-35 对 `PackageInfo.versionName` 的 `@Nullable` 标注，消除应用版本显示与更新检测的空安全隐患。
+            - **产物规范统一**：APK 统一命名为 `hmz-mytv-<版本>.apk`（debug 为 `hmz-mytv-<版本>-debug.apk`），本地构建与 CI 发版统一输出到仓库根目录 `dist/`，CI 不再二次重命名。
+            - **版本递增**：`versionCode = major*10000 + minor*100 + patch`（本版 10002），可直接覆盖安装历史 v1.0.0 / v1.0.1 及本地测试包，设置与播放进度不丢。
+
+            ### 功能
             - 遥控器焦点优化、Media3 硬解、豆瓣榜单元数据首页
             - 直播 + 点播聚合，流式边搜边播与失败自动换线
             - 配套生产端 `hmz-auto-iptv-sources` 的 `mytv.json`

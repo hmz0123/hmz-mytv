@@ -89,6 +89,7 @@
 ## 下载与版本更新
 
 - **安装包**：从 [Releases](https://github.com/hmz0123/hmz-mytv/releases) 下载最新 `hmz-mytv-<版本>.apk`，或拉取代码本地编译。
+- **构建产物规范**：本地与 CI 统一由 `app/build.gradle.kts` 命名并输出到仓库根目录 `dist/`——release 为 `hmz-mytv-<版本>.apk`，debug 为 `hmz-mytv-<版本>-debug.apk`。本地执行 `./gradlew assembleRelease` 即可在 `dist/` 得到可直接 U 盘安装的安装包；需要指定版本时传 `-PmytvVersionName=<版本> -PmytvVersionCode=<整数>`。
 - **安装方式**：电视端 U 盘安装，或通过内置设置服务（`http://<设备IP>:10481/?t=<6位PIN>`）推送升级；Release 包与本地包使用同一签名，新包 `versionCode` 不低于旧包时可直接覆盖安装，设置与播放进度不丢（低于旧包会被系统判为降级拒装，需先卸载）。
 - **版本规则**：首版为 `v1.0.0`，之后按语义化版本递增（如 `v1.0.1`、`v1.1.0`）；每次打新 tag 会生成独立 Release，**旧版永久保留在历史 Releases 中**，可随时回退。
 

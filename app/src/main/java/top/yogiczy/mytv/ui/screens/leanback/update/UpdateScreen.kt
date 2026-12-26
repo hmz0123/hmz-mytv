@@ -45,7 +45,7 @@ fun LeanbackUpdateScreen(
         if (!checkUpdateTrigger || hasChecked) return@LaunchedEffect
         hasChecked = true
 
-        updateViewModel.checkUpdate(packageInfo.versionName)
+        updateViewModel.checkUpdate(packageInfo.versionName.orEmpty())
 
         val latestRelease = updateViewModel.latestRelease
         if (

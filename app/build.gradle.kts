@@ -17,7 +17,7 @@ if (keystorePropertiesFile.exists()) {
 
 android {
     namespace = "top.yogiczy.mytv"
-    compileSdk = 34
+    compileSdk = 35
 
     defaultConfig {
         applicationId = "top.yogiczy.mytv"
@@ -90,6 +90,43 @@ android {
         getByName("release") {
             signingConfig = signingConfigs.getByName("release")
         }
+    }
+
+    // 统一 APK 命名规则（本地构建与 CI 发版共用同一套规则）：
+    // release -> hmz-mytv-<versionName>.apk，debug -> hmz-mytv-<versionName>-debug.apk
+    // AGP 8.6 尚无替代 API 自定义 APK 文件名，故局部抑制 ApkVariantOutput 的废弃告警
+    applicationVariants.configureEach {
+        val variantVersion = versionName ?: "0.0.0"
+        val isRelease = buildType.name == "release"
+        outputs.configureEach @Suppress("DEPRECATION") {
+            if (this is com.android.build.gradle.api.ApkVariantOutput) {
+                outputFileName =
+                    if (isRelease) "hmz-mytv-$variantVersion.apk" else "hmz-mytv-$variantVersion-debug.apk"
+            }
+        }
+    }
+}
+
+// 统一产物位置：所有 assemble 后的 APK 汇总到仓库根目录 dist/，
+// 本地 U 盘安装、CI Release 上传、adb 部署脚本都从此处取，避免散落在 build 目录或桌面
+val apkDistDir = rootProject.layout.projectDirectory.dir("dist")
+tasks.register<Copy>("collectReleaseApk") {
+    dependsOn("assembleRelease")
+    from(layout.buildDirectory.dir("outputs/apk/release"))
+    include("hmz-mytv-*.apk")
+    into(apkDistDir)
+}
+tasks.register<Copy>("collectDebugApk") {
+    dependsOn("assembleDebug")
+    from(layout.buildDirectory.dir("outputs/apk/debug"))
+    include("hmz-mytv-*.apk")
+    into(apkDistDir)
+}
+// AGP 的 assemble* 任务在配置阶段之后才注册，用 configureEach 挂接收尾复制
+tasks.configureEach {
+    when (name) {
+        "assembleRelease" -> finalizedBy("collectReleaseApk")
+        "assembleDebug" -> finalizedBy("collectDebugApk")
     }
 }
 
