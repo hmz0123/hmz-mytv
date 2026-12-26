@@ -314,12 +314,20 @@ internal fun parseTvboxSites(
             return@forEach
         }
 
+        // 生产端 mytv.json 富数据：实测延迟/健康分/连续不可用天数，用于聚合搜索的初始排序
+        val latencyMs = obj.intOrNull("latency") ?: 0
+        val healthScore = obj.textOrEmpty("health_score").toDoubleOrNull()?.toFloat() ?: 0f
+        val unavailableDays = obj.intOrNull("unavailable_days") ?: 0
+
         apiList.add(
             VodApi(
                 sourceUrl = sourceUrl,
                 name = name,
                 url = apiBase,
                 type = VodSourceType.MACCMS,
+                latencyMs = latencyMs,
+                healthScore = healthScore,
+                unavailableDays = unavailableDays,
                 // 少数网盘站直接以 JSON 接口 + 网盘名义出现（如站点名带「网盘/玩偶」），一并识别
                 pan = VodPanDetector.detect(siteName = name, ext = ext, apiUrl = apiBase),
             )

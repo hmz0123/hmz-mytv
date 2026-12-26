@@ -99,6 +99,22 @@ data class VodApi(
     val ext: String = "",
 
     /**
+     * 生产端实测延迟（毫秒），由 mytv.json 富数据下发；0 表示未下发/未知
+     * 用于聚合搜索的初始排序，让低延迟站点优先，避免每次从零测速踩坑
+     */
+    val latencyMs: Int = 0,
+
+    /**
+     * 生产端健康分（数值越大越健康），由 mytv.json 富数据下发；0 表示未知
+     */
+    val healthScore: Float = 0f,
+
+    /**
+     * 生产端记录的连续不可用天数，由 mytv.json 富数据下发；0 表示当前健康
+     */
+    val unavailableDays: Int = 0,
+
+    /**
      * 网盘站识别结果（解析阶段写入）
      * 非网盘站为 [VodPanInfo.NONE]；网盘站记录具体是哪家网盘，供设置页标记与播放前拦截
      */

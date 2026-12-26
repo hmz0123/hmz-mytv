@@ -767,6 +767,11 @@ internal object VodSearchApiRanking {
             compareBy<VodApi> { groupOf(it) }
                 .thenByDescending { stats[keyOf(it)]?.hitRate ?: 0.0 }
                 .thenByDescending { stats[keyOf(it)]?.lastHitAt ?: 0L }
+                // 富数据次级排序：无历史命中记录时，按生产端实测延迟/健康度/连续不可用天数排序，
+                // 让低延迟、高健康度的站点优先；未知延迟（0）排最后
+                .thenBy { it.latencyMs.takeIf { l -> l > 0 } ?: Int.MAX_VALUE }
+                .thenByDescending { it.healthScore }
+                .thenBy { it.unavailableDays }
         )
     }
 
