@@ -86,9 +86,20 @@
 - 功能入口：打开应用选台界面，选中某一频道，长按OK键、长按屏幕，将收藏/取消收藏该频道
 - 切换显示收藏列表：首先移动到频道列表顶部，然后再次按下方向键上，将切换显示收藏列表；手机长按频道信息切换
 
-## 下载
+## 下载与版本更新
 
-可以通过右侧release进行下载或拉取代码到本地进行编译
+- **安装包**：从 [Releases](https://github.com/hmz0123/hmz-mytv/releases) 下载最新 `hmz-mytv-<版本>.apk`，或拉取代码本地编译。
+- **安装方式**：电视端 U 盘安装，或通过内置设置服务（`http://<设备IP>:10481/?t=<6位PIN>`）推送升级；Release 包与本地包使用同一签名，可直接覆盖安装，设置与播放进度不丢。
+- **版本规则**：首版为 `v1.0.0`，之后按语义化版本递增（如 `v1.0.1`、`v1.1.0`）；每次打新 tag 会生成独立 Release，**旧版永久保留在历史 Releases 中**，可随时回退。
+
+### 自动检测与更新
+
+- **检测时机**：进入直播/主界面后才检查一次，启动阶段不发网络请求。请求 `https://api.github.com/repos/hmz0123/hmz-mytv/releases/latest`，按当前版本号比较决定是否提示「新版本」。
+- **国内可访问性（多路自动兜底）**：检测与下载均按多条线路依次尝试，任一成功即停止，无需在电视上配置代理：
+  - 版本检测：GitHub API 直连 → `gh-proxy.com` 加速 → `ghproxy.net` 备用（连接 4s / 读取 8s 短超时，避免卡住）；
+  - 安装包下载：`gh-proxy.com` → `ghproxy.net` → GitHub Release 直连（连接 6s / 读取 30s，单条失败自动清理半成品并切下一条）。
+- **完整性校验**：自动更新只认 GitHub Release 资源自带的官方 `digest`（SHA-256）；下载时流式计算并比对，不匹配立即删除并拒绝安装，缺少校验值也一律拒绝，避免代理链路被投毒。
+- **发版自动化**：推送 `v*.*.*` tag 后，`.github/workflows/release.yml` 自动由 tag 推导 `versionName` 与递增的 `versionCode`、用仓库 Secrets 签名打包并创建新 Release（`allowUpdates: false`，不会覆盖历史版本）。本地打包也可通过 `-PmytvVersionName` / `-PmytvVersionCode` 指定版本。
 
 ## 说明
 
