@@ -15,11 +15,14 @@ import top.yogiczy.mytv.data.entities.IptvGroupList
 import top.yogiczy.mytv.data.entities.IptvGroupList.Companion.iptvList
 import top.yogiczy.mytv.data.repositories.epg.EpgRepository
 import top.yogiczy.mytv.data.repositories.iptv.IptvRepository
+import top.yogiczy.mytv.data.repositories.iptv.IptvSourcePatrol
 import top.yogiczy.mytv.data.utils.Constants
 import top.yogiczy.mytv.ui.screens.leanback.toast.LeanbackToastState
 import top.yogiczy.mytv.ui.utils.SP
+import top.yogiczy.mytv.utils.Logger
 
 class LeanbackMainViewModel : ViewModel() {
+    private val log = Logger.create(javaClass.simpleName)
     private val iptvRepository = IptvRepository()
     private val epgRepository = EpgRepository()
 
@@ -77,29 +80,16 @@ class LeanbackMainViewModel : ViewModel() {
         if (iptvLoadJob?.isActive == true) return
 
         iptvLoadJob = viewModelScope.launch {
-            var lastError: String? = null
+            // 本次加载已尝试过的源：跨源灾备时据此跳过已失败过的源，避免 A→B→A 死循环
+            val triedSources = mutableSetOf<String>()
+            var currentSource = SP.iptvSourceUrl
 
-            for (attempt in 1..Constants.HTTP_RETRY_COUNT) {
-                _uiState.update {
-                    it.copy(
-                        iptvLoading = true,
-                        iptvError = null,
-                    )
-                }
+            while (true) {
+                triedSources.add(currentSource)
+                val groupList = tryLoadSourceWithRetry(currentSource)
 
-                // 单个源超时或格式错误时静默跳过，不能导致闪退
-                val result = runCatching {
-                    withTimeout(Constants.IPTV_SOURCE_LOAD_TIMEOUT) {
-                        iptvRepository.getIptvGroupList(
-                            sourceUrl = SP.iptvSourceUrl,
-                            cacheTime = SP.iptvSourceCacheTime,
-                            simplify = SP.iptvSourceSimplify,
-                        )
-                    }
-                }
-
-                val groupList = result.getOrNull()
                 if (groupList != null) {
+                    // 加载成功：铺列表、记录历史、拉节目单，并触发一次主动巡检
                     _uiState.update {
                         it.copy(
                             iptvGroupList = groupList,
@@ -108,33 +98,94 @@ class LeanbackMainViewModel : ViewModel() {
                         )
                     }
                     // 历史源清单的读改写走 SP 内部锁，避免与批量导入/HTTP 推送并发时丢源
-                    SP.updateIptvSourceUrlHistoryList { it + SP.iptvSourceUrl }
+                    SP.updateIptvSourceUrlHistoryList { it + currentSource }
                     loadEpg()
+                    triggerPatrol(groupList)
                     return@launch
                 }
 
-                lastError = result.exceptionOrNull()?.message
-                if (attempt < Constants.HTTP_RETRY_COUNT) delay(Constants.HTTP_RETRY_INTERVAL)
+                // 当前源失败：从历史清单找下一个还没试过的候选源做灾备切换
+                val nextSource = SP.iptvSourceUrlHistoryList
+                    .firstOrNull { it.isNotBlank() && it !in triedSources }
+
+                if (nextSource == null) {
+                    // 全部候选源都失败：降级到内置兜底直播源，外网不可用时用户依然有台可看
+                    val switchedToBuiltin = _uiState.value.iptvGroupList.iptvList.isEmpty() &&
+                            loadBuiltinIptvSource()
+
+                    _uiState.update {
+                        it.copy(
+                            iptvLoading = false,
+                            iptvError = "获取远程直播源失败",
+                        )
+                    }
+                    // 只移除「当前源」：其余历史源只是本次网络不可用、未必真失效，
+                    // 避免整体断网时把历史清单一锅端
+                    SP.updateIptvSourceUrlHistoryList { it - SP.iptvSourceUrl }
+
+                    if (switchedToBuiltin) {
+                        loadEpg()
+                        LeanbackToastState.I.showToast("外网直播源不可用，已切换到内置频道")
+                    } else {
+                        LeanbackToastState.I.showToast("直播源加载失败，请检查直播源地址")
+                    }
+                    return@launch
+                }
+
+                // 切到下一个候选源：先清缓存再切，否则 24 小时内 getOrRefresh 仍返回旧源缓存，
+                // 导致「切了源却还在播旧源内容」
+                log.i("当前直播源不可用，切换灾备源：$nextSource")
+                runCatching { IptvRepository().clearCache() }
+                SP.iptvSourceUrl = nextSource
+                currentSource = nextSource
+            }
+        }
+    }
+
+    /**
+     * 带重试地加载单个直播源，成功返回分组列表，失败返回 null
+     * 单个源超时或格式错误只记日志静默跳过，绝不导致闪退
+     */
+    private suspend fun tryLoadSourceWithRetry(sourceUrl: String): IptvGroupList? {
+        for (attempt in 1..Constants.HTTP_RETRY_COUNT) {
+            _uiState.update { it.copy(iptvLoading = true, iptvError = null) }
+
+            val result = runCatching {
+                withTimeout(Constants.IPTV_SOURCE_LOAD_TIMEOUT) {
+                    iptvRepository.getIptvGroupList(
+                        sourceUrl = sourceUrl,
+                        cacheTime = SP.iptvSourceCacheTime,
+                        simplify = SP.iptvSourceSimplify,
+                    )
+                }
             }
 
-            // 全部尝试失败（含 15s 超时）：降级到内置兜底直播源，
-            // 外网不可用时用户依然有台可看，界面与设置保持可用
-            val switchedToBuiltin = _uiState.value.iptvGroupList.iptvList.isEmpty() &&
-                    loadBuiltinIptvSource()
+            val groupList = result.getOrNull()
+            if (groupList != null) return groupList
 
-            _uiState.update {
-                it.copy(
-                    iptvLoading = false,
-                    iptvError = lastError ?: "获取远程直播源失败",
-                )
-            }
-            SP.updateIptvSourceUrlHistoryList { it - SP.iptvSourceUrl }
+            log.w(
+                "直播源加载失败（第 $attempt/${Constants.HTTP_RETRY_COUNT} 次）: $sourceUrl",
+                result.exceptionOrNull(),
+            )
+            if (attempt < Constants.HTTP_RETRY_COUNT) delay(Constants.HTTP_RETRY_INTERVAL)
+        }
+        return null
+    }
 
-            if (switchedToBuiltin) {
-                loadEpg()
-                LeanbackToastState.I.showToast("外网直播源不可用，已切换到内置频道")
-            } else {
-                LeanbackToastState.I.showToast("直播源加载失败，请检查直播源地址")
+    /**
+     * 直播源加载成功后，延迟触发一次主动巡检
+     * 延迟避开启动/加载高峰，失败静默（巡检是维护性任务，不影响主流程）
+     */
+    private fun triggerPatrol(groupList: IptvGroupList) {
+        viewModelScope.launch {
+            try {
+                delay(Constants.IPTV_PATROL_DELAY_MS)
+                IptvSourcePatrol.patrol(groupList)
+            } catch (ex: kotlinx.coroutines.CancellationException) {
+                // 页面销毁导致的取消原样上抛，不能当成巡检失败吞掉
+                throw ex
+            } catch (ex: Exception) {
+                log.e("直播源巡检失败", ex)
             }
         }
     }

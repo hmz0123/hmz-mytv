@@ -371,6 +371,32 @@ object Constants {
     const val LIVE_HEALTH_PROBE_TIMEOUT = 3000L
 
     /**
+     * 直播源主动巡检：源加载成功后延迟多久再执行（毫秒）
+     * 避开启动/加载高峰，避免与正在进行的播放、节目单拉取抢网络与 IO
+     */
+    const val IPTV_PATROL_DELAY_MS = 1000L * 8
+
+    /**
+     * 直播源主动巡检：距上次巡检的最短间隔（毫秒）
+     * 巡检是「一天一次」级别的维护性任务，节流避免频繁全量探活浪费流量
+     */
+    const val IPTV_PATROL_INTERVAL_MS = 1000L * 60 * 60 * 6 // 6 小时
+
+    /**
+     * 直播源主动巡检：单次最多探活的线路数
+     * 全量直播源动辄几百条线路，全探一次要几分钟；限定上限、优先覆盖各频道首选线路，
+     * 让失效源「提前沉底」的收益在可控成本内拿到
+     */
+    const val IPTV_PATROL_MAX_URLS = 120
+
+    /**
+     * 直播源主动巡检：分批大小（批内并发探活，批间串行）
+     * 复用 [top.yogiczy.mytv.data.repositories.iptv.IptvHealthRepository.probe] 的并发逻辑，
+     * 分批避免一次性 launch 几百个协程
+     */
+    const val IPTV_PATROL_BATCH_SIZE = 30
+
+    /**
      * 「源健康度」面板最多展示的直播线路条数（超出部分不展示，避免列表过长）
      */
     const val LIVE_HEALTH_SOURCE_HEALTH_MAX_LINES = 20

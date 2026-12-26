@@ -72,6 +72,9 @@ object SP {
         /** 是否已把备用直播源预置进历史列表（只预置一次，用户删除后不再重复添加） */
         IPTV_SOURCE_BACKUP_SEEDED,
 
+        /** 直播源主动巡检：上次执行时间戳（毫秒），用于节流（0 表示从未巡检过） */
+        IPTV_LAST_PATROL_AT,
+
         /** 是否启用数字选台 */
         IPTV_CHANNEL_NO_SELECT_ENABLE,
 
@@ -222,6 +225,11 @@ object SP {
     var iptvSourceCacheTime: Long
         get() = sp.getLong(KEY.IPTV_SOURCE_CACHE_TIME.name, Constants.IPTV_SOURCE_CACHE_TIME)
         set(value) = sp.edit().putLong(KEY.IPTV_SOURCE_CACHE_TIME.name, value).apply()
+
+    /** 直播源主动巡检：上次执行时间戳（毫秒），0 表示从未巡检过，用于节流判定 */
+    var iptvLastPatrolAt: Long
+        get() = sp.getLong(KEY.IPTV_LAST_PATROL_AT.name, 0L)
+        set(value) = sp.edit().putLong(KEY.IPTV_LAST_PATROL_AT.name, value).apply()
 
     /** 直播源可播放host列表 */
     var iptvPlayableHostList: Set<String>
