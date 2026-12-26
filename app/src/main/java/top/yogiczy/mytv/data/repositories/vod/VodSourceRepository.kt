@@ -38,15 +38,17 @@ object VodSourceRepository {
     /**
      * 添加点播源（已存在时直接返回已有项），地址为空返回 null
      * 整个「读取-判重-写回」在锁内完成，避免并发添加时互相覆盖
+     *
+     * @param name 可选的展示名称（为空时界面展示地址），用于区分同一配置的灾备镜像源
      */
-    fun addSource(url: String): VodSource? = synchronized(writeLock) {
+    fun addSource(url: String, name: String = ""): VodSource? = synchronized(writeLock) {
         val sourceUrl = url.trim()
         if (sourceUrl.isBlank()) return@synchronized null
 
         val sourceList = getSourceList()
         sourceList.firstOrNull { it.url == sourceUrl }?.let { return@synchronized it }
 
-        val source = VodSource(url = sourceUrl)
+        val source = VodSource(url = sourceUrl, name = name.trim())
         saveSourceList(sourceList + source)
         source
     }

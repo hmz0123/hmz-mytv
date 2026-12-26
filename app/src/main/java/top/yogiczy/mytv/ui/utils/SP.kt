@@ -101,6 +101,9 @@ object SP {
         /** 点播源列表（JSON 字符串） */
         VOD_SOURCE_LIST,
 
+        /** 是否已预置默认点播源（mytv.json，只预置一次，用户清空后不再重复添加） */
+        VOD_SOURCE_SEEDED,
+
         /** 点播收藏列表（JSON 字符串，仅存四标准字段） */
         VOD_FAVORITE_LIST,
 
@@ -317,6 +320,11 @@ object SP {
     var vodSourceListJson: String
         get() = sp.getString(KEY.VOD_SOURCE_LIST.name, "") ?: ""
         set(value) = sp.edit().putString(KEY.VOD_SOURCE_LIST.name, value).apply()
+
+    /** 是否已预置默认点播源（mytv.json），只预置一次 */
+    var vodSourceSeeded: Boolean
+        get() = sp.getBoolean(KEY.VOD_SOURCE_SEEDED.name, false)
+        set(value) = sp.edit().putBoolean(KEY.VOD_SOURCE_SEEDED.name, value).apply()
 
     /** 点播收藏列表（JSON 字符串，仅存四标准字段） */
     var vodFavoriteListJson: String

@@ -33,6 +33,13 @@ object Constants {
         "https://gh-proxy.com/https://raw.githubusercontent.com/vbskycn/iptv/master/tv/iptv4.m3u"
 
     /**
+     * 直播源灾备镜像：生产端 hmz-auto-iptv-sources 自建 CF 域名（tv.hmz0123.eu.cc）直连
+     * 与 [IPTV_SOURCE_URL] 指向同一份 tvbox_live.txt，但绕开 gh-proxy 中转，
+     * 首启预置进历史清单，主源（gh-proxy 镜像）整体失效时可作第二候选自动切换
+     */
+    const val IPTV_SOURCE_URL_MIRROR_CF = "https://tv.hmz0123.eu.cc/tvbox_live.txt"
+
+    /**
      * 内置兜底直播源标识（res/raw/live_builtin.m3u）
      * 仅作为解析器的格式识别用伪地址，不代表真实网络地址：
      * 外网默认源加载失败/超时、或首次安装无缓存时自动启用，保证一定有台可看
@@ -93,6 +100,22 @@ object Constants {
      * 节目单单次加载超时（毫秒）
      */
     const val EPG_LOAD_TIMEOUT = 1000L * 30
+
+    /**
+     * 默认点播源地址：生产端 hmz-auto-iptv-sources 专为 mytv-android 生成的精简配置 mytv.json
+     * 顶层仅含 lives（直播镜像）与 sites（8~24 个已验证苹果CMS站点），是一个标准 TVBox 单仓，
+     * 消费端现有 TvboxVodParser 可直接识别展开；GitHub raw 直连在电视端不可达，统一走 gh-proxy.com 镜像。
+     * 直连地址：https://raw.githubusercontent.com/hmz0123/hmz-auto-iptv-sources/main/mytv.json
+     */
+    const val MYTV_CONFIG_URL =
+        "https://gh-proxy.com/https://raw.githubusercontent.com/hmz0123/hmz-auto-iptv-sources/main/mytv.json"
+
+    /**
+     * 默认点播源灾备镜像：生产端自建 CF 域名（tv.hmz0123.eu.cc）直连同一份 mytv.json
+     * 与 [MYTV_CONFIG_URL] 互为冗余，绕开 gh-proxy 中转；首启预置为独立的第二个点播源，
+     * 两个源展开出的重复站点由聚合搜索的 dedupKey 去重，不会重复请求
+     */
+    const val MYTV_CONFIG_URL_MIRROR_CF = "https://tv.hmz0123.eu.cc/mytv.json"
 
     /**
      * 点播源缓存时间（毫秒）
