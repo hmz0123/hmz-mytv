@@ -25,8 +25,10 @@ android {
         // 与其依赖 core library desugaring 的复杂组合，不如把最低系统版本对齐到 Android 8.0
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.4.4"
+        // 首版 1.0.0；发版工作流通过 -PmytvVersionCode / -PmytvVersionName 按 tag 自动注入，
+        // 保证每次打新 tag 都递增版本号，旧版 Release 原样保留在历史中
+        versionCode = (findProperty("mytvVersionCode") as String?)?.toIntOrNull() ?: 1
+        versionName = (findProperty("mytvVersionName") as String?) ?: "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

@@ -5,6 +5,9 @@ on:
     tags:
       - "v*.*.*"
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -12,6 +15,8 @@ jobs:
     steps:
       - name: 代码迁出
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: 构建Java环境
         uses: actions/setup-java@v4
@@ -20,43 +25,45 @@ jobs:
           java-version: "17"
 
       - name: 解码生成 jks
-        run: echo $KEYSTORE_BASE64 | base64 -di > app/keystore.jks
+        run: echo "$KEYSTORE_BASE64" | base64 -di > app/keystore.jks
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
 
-      - name: 生成apk
-        run: chmod +x ./gradlew && ./gradlew assembleRelease
+      # 从 tag 推导版本号：versionName 去掉前缀 v；
+      # versionCode 由语义化版本计算（major*10000 + minor*100 + patch），随版本递增，无需手改 gradle
+      - name: 获取版本号
+        id: version
+        run: |
+          VERSION="${GITHUB_REF#refs/tags/v}"
+          IFS='.' read -r MAJOR MINOR PATCH <<< "$VERSION"
+          CODE=$((MAJOR * 10000 + MINOR * 100 + PATCH))
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "code=$CODE" >> "$GITHUB_OUTPUT"
 
+      - name: 生成apk
+        run: chmod +x ./gradlew && ./gradlew assembleRelease -PmytvVersionName="${{ steps.version.outputs.version }}" -PmytvVersionCode="${{ steps.version.outputs.code }}"
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD}}
-
-      - name: 获取版本号
-        id: version
-        run: echo "version=${GITHUB_REF#refs/tags/v}" >>$GITHUB_OUTPUT
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
 
       - name: 重命名应用
-        run: |
-          for file in app/build/outputs/apk/release/app-*.apk; do
-            if [[ $file =~ app-(.?*)release.apk ]]; then
-              new_file_name="app/build/outputs/apk/release/hmz-mytv-${BASH_REMATCH[1]}${{ steps.version.outputs.version }}.apk"
-              mv "$file" "$new_file_name"
-            fi
-          done
-
-      - name: Prepare artifacts
-        run: |
-          mkdir artifacts
-          cp app/build/outputs/apk/release/*.apk artifacts/
+        run: mv app/build/outputs/apk/release/app-release.apk "app/build/outputs/apk/release/hmz-mytv-${{ steps.version.outputs.version }}.apk"
 
       - name: Upload Release
         uses: ncipollo/release-action@v1
         with:
           name: v${{ steps.version.outputs.version }}
-          token: ${{ secrets.GIT_TOKEN }}
-          omitBodyDuringUpdate: true
-          omitNameDuringUpdate: true
-          omitPrereleaseDuringUpdate: true
-          allowUpdates: true
-          artifacts: artifacts/*
+          tag: ${{ github.ref_name }}
+          token: ${{ secrets.GITHUB_TOKEN }}
+          allowUpdates: false
+          artifacts: app/build/outputs/apk/release/hmz-mytv-${{ steps.version.outputs.version }}.apk
+          body: |
+            hmz-mytv Android TV 聚合播放器 v${{ steps.version.outputs.version }}
+
+            - 遥控器焦点优化、Media3 硬解、豆瓣榜单元数据首页
+            - 直播 + 点播聚合，流式边搜边播与失败自动换线
+            - 配套生产端 `hmz-auto-iptv-sources` 的 `mytv.json`
+
+            安装方式：电视端 U 盘安装，或用内置设置服务（端口 10481）推送升级。
+            旧版本保留在本仓库历史 Releases 中，可随时回退。
