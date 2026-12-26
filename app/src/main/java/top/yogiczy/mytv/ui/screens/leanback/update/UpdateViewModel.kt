@@ -67,7 +67,7 @@ class LeanBackUpdateViewModel : ViewModel() {
 
         try {
             Downloader.downloadTo(
-                url = _latestRelease.downloadUrl,
+                urls = _latestRelease.downloadUrls.ifEmpty { listOf(_latestRelease.downloadUrl) },
                 filePath = latestFile.path,
                 expectedSha256 = expectedSha256,
                 onProgressCb = {

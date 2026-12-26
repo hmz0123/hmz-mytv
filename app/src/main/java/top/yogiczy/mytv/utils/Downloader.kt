@@ -8,6 +8,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
 
 object Downloader : Loggable() {
     /** 流式写盘的缓冲区大小：8KB，避免把整个安装包读进内存（低内存电视上极易 OOM） */
@@ -27,15 +28,49 @@ object Downloader : Loggable() {
         expectedSha256: String? = null,
         onProgressCb: ((Int) -> Unit)? = null,
     ) = withContext(Dispatchers.IO) {
-        log.d("下载文件: $url")
+        downloadTo(listOf(url), filePath, expectedSha256, onProgressCb)
+    }
 
+    /**
+     * 多线路下载：按候选顺序逐条尝试，任一线路下载完成且 SHA-256 校验通过即返回；
+     * 单条线路失败时清理半成品文件并自动切下一条，避免国内网络某条 GitHub 代理失效导致整体更新失败
+     */
+    suspend fun downloadTo(
+        urls: List<String>,
+        filePath: String,
+        expectedSha256: String? = null,
+        onProgressCb: ((Int) -> Unit)? = null,
+    ) = withContext(Dispatchers.IO) {
         val expected = normalizeSha256(expectedSha256)
         // 没有校验值一律拒绝下载：宁可让用户手动去官方仓库下载，也不装来源不明的包
         if (expected == null) {
             throw IOException("更新包缺少 SHA-256 校验值，已拒绝自动下载")
         }
+        var lastError: Exception? = null
+        for (url in urls) {
+            try {
+                downloadSingle(url, filePath, expected, onProgressCb)
+                return@withContext
+            } catch (ex: Exception) {
+                log.e("下载线路失败，尝试下一条: $url", ex)
+                lastError = ex
+            }
+        }
+        throw Exception(lastError?.message ?: "下载文件失败，请检查网络连接", lastError)
+    }
 
-        val client = OkHttpClient()
+    private fun downloadSingle(
+        url: String,
+        filePath: String,
+        expected: String,
+        onProgressCb: ((Int) -> Unit)?,
+    ) {
+        log.d("下载文件: $url")
+        val client = OkHttpClient.Builder()
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .build()
         val request = Request.Builder().url(url).build()
         val file = File(filePath)
 

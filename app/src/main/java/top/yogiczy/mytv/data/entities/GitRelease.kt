@@ -6,6 +6,8 @@ package top.yogiczy.mytv.data.entities
 data class GitRelease(
     val version: String = "0.0.0",
     val downloadUrl: String = "",
+    /** 安装包下载候选线路（优先代理 → 备用代理 → 直连），用于国内访问 GitHub 时自动兜底 */
+    val downloadUrls: List<String> = emptyList(),
     val description: String = "",
 
     /**

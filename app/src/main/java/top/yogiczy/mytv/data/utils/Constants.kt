@@ -67,6 +67,13 @@ object Constants {
     const val GITHUB_PROXY = "https://gh-proxy.com/"
 
     /**
+     * GitHub 备用加速代理（实测 2026-12 可用于 Release 资源下载；
+     * 更新检测与 APK 下载按「优先线路 → 备用代理 → 直连」依次尝试，
+     * 安装包仍以 GitHub Release 官方 digest 做 SHA-256 校验，代理不改变信任根）
+     */
+    const val GITHUB_PROXY_BACKUP = "https://ghproxy.net/"
+
+    /**
      * HTTP请求重试次数
      */
     const val HTTP_RETRY_COUNT = 10L

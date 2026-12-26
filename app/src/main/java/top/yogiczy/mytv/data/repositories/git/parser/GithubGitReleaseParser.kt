@@ -17,10 +17,17 @@ class GithubGitReleaseParser : GitReleaseParser {
     override suspend fun parse(data: String): GitRelease {
         val json = Json.parseToJsonElement(data).jsonObject
         val asset = json.getValue("assets").jsonArray[0].jsonObject
+        val rawUrl = asset["browser_download_url"]!!.jsonPrimitive.content
 
         return GitRelease(
             version = json.getValue("tag_name").jsonPrimitive.content.substring(1),
-            downloadUrl = Constants.GITHUB_PROXY + asset["browser_download_url"]!!.jsonPrimitive.content,
+            downloadUrl = Constants.GITHUB_PROXY + rawUrl,
+            // 多线路候选：主代理 → 备用代理 → 官方直连，逐条尝试直到 SHA-256 校验通过
+            downloadUrls = listOf(
+                Constants.GITHUB_PROXY + rawUrl,
+                Constants.GITHUB_PROXY_BACKUP + rawUrl,
+                rawUrl,
+            ),
             description = json.getValue("body").jsonPrimitive.content,
             // GitHub Release 资源自带 digest（形如 sha256:xxxx），作为更新包完整性校验依据；
             // 老版本发行版可能没有该字段，此时留空，由下载环节拒绝自动更新
