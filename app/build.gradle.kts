@@ -25,9 +25,10 @@ android {
         // 与其依赖 core library desugaring 的复杂组合，不如把最低系统版本对齐到 Android 8.0
         minSdk = 26
         targetSdk = 34
-        // 首版 1.0.0；发版工作流通过 -PmytvVersionCode / -PmytvVersionName 按 tag 自动注入，
-        // 保证每次打新 tag 都递增版本号，旧版 Release 原样保留在历史中
-        versionCode = (findProperty("mytvVersionCode") as String?)?.toIntOrNull() ?: 1
+        // 默认与 CI 的 v1.0.0 对齐（versionCode = major*10000 + minor*100 + patch）；
+        // 发版工作流通过 -PmytvVersionCode / -PmytvVersionName 按 tag 自动注入，
+        // 保证每次打新 tag 都严格递增，旧版 Release 原样保留在历史中，本地直打也不会与 CI 体系冲突
+        versionCode = (findProperty("mytvVersionCode") as String?)?.toIntOrNull() ?: 10000
         versionName = (findProperty("mytvVersionName") as String?) ?: "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

@@ -30,14 +30,24 @@ jobs:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
 
       # 从 tag 推导版本号：versionName 去掉前缀 v；
-      # versionCode 由语义化版本计算（(major-1)*10000 + minor*100 + patch），
-      # 与首版 v1.0.0=1 对齐，随版本严格递增，无需手改 gradle
+      # versionCode 直接按语义化版本加权（major*10000 + minor*100 + patch），
+      # v1.0.0=10000、v1.0.1=10001、v1.0.2=10002、v1.1.0=10100、v2.0.0=20000，
+      # 随 tag 严格递增，且高于历史已发的 code=1/2 包，避免 U 盘覆盖安装被判降级；
+      # minor/patch 限制 <100 防止进位重叠，无需手改 gradle
       - name: 获取版本号
         id: version
         run: |
           VERSION="${GITHUB_REF#refs/tags/v}"
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "tag 版本格式应为 vMAJOR.MINOR.PATCH，当前: $VERSION" >&2
+            exit 1
+          fi
           IFS='.' read -r MAJOR MINOR PATCH <<< "$VERSION"
-          CODE=$(((MAJOR - 1) * 10000 + MINOR * 100 + PATCH))
+          if [ "$MINOR" -ge 100 ] || [ "$PATCH" -ge 100 ]; then
+            echo "MINOR/PATCH 必须小于 100，否则 versionCode 会进位冲突" >&2
+            exit 1
+          fi
+          CODE=$((MAJOR * 10000 + MINOR * 100 + PATCH))
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "code=$CODE" >> "$GITHUB_OUTPUT"
 
