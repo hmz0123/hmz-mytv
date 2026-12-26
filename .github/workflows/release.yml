@@ -41,6 +41,11 @@ jobs:
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "code=$CODE" >> "$GITHUB_OUTPUT"
 
+      # 仓库内 wrapper 指向开发机本地 D:/Gradle_Local 的 zip，Linux CI 上不存在；
+      # 仅在 CI 中改为官方下载地址，不影响本地构建
+      - name: 修正 CI 的 Gradle 下载地址
+        run: sed -i 's|^distributionUrl=.*|distributionUrl=https\\://services.gradle.org/distributions/gradle-8.7-bin.zip|' gradle/wrapper/gradle-wrapper.properties
+
       - name: 生成apk
         run: chmod +x ./gradlew && ./gradlew assembleRelease -PmytvVersionName="${{ steps.version.outputs.version }}" -PmytvVersionCode="${{ steps.version.outputs.code }}"
         env:
