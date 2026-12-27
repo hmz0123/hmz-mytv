@@ -30,4 +30,4 @@
 - **根目录白名单**：仓库根目录仅保留 `README.md`、`AGENTS.md`、`GEMINI.md` 三个规范/说明文件；所有分析、评估、执行清单、变更说明与版本更新说明类 Markdown 一律禁止直接放在根目录。
 - **双目录分流**：`版本更新说明-vX.Y.Z.md` 等发版说明统一归档至 `docs/releases/`（与 GitHub Releases 正文对照留存）；分析、优化、审计、执行清单及变更说明统一归档至 `docs/optimization/`，与生产端 `hmz-auto-iptv-sources` 保持同目录体系。
 - **自动归档兜底**：若因任何途径将说明类 MD 推入根目录，`.github/workflows/archive-docs.yml` 会自动按上述规则 `git mv` 归位并推送回 `main`（同名文件追加 UTC 时间戳后缀，不覆盖历史文档）。
-- **发版同步**：每次打 `v*.*.*` tag 前，先在 `docs/releases/版本更新说明-<版本>.md` 留档，并同步更新 `.github/workflows/release.yml` 的 Release `body`。
+- **发版同步**：每次打 `v*.*.*` tag 前，必须先在 `docs/releases/版本更新说明-v<版本>.md` 留档；`.github/workflows/release.yml` 通过 `bodyFile` 直接读取该文件作为 Release 正文，不再手写工作流 `body`，归档缺失时 CI 中止发版。

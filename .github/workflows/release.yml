@@ -55,6 +55,20 @@ jobs:
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "code=$CODE" >> "$GITHUB_OUTPUT"
 
+      # Release 正文直接读取 docs/releases/ 下对应版本的归档说明，避免 release.yml 与归档 MD 双份维护；
+      # 归档缺失即中止发版，落实「先归档说明、再打 tag」的纪律
+      - name: 校验版本更新说明归档
+        id: notes
+        run: |
+          export LC_ALL=C.UTF-8
+          NOTE="docs/releases/版本更新说明-v${{ steps.version.outputs.version }}.md"
+          if [ ! -s "$NOTE" ]; then
+            echo "缺少版本更新说明归档：$NOTE，请先归档后再打 tag" >&2
+            exit 1
+          fi
+          echo "Release 正文来源：$NOTE"
+          echo "body_file=$NOTE" >> "$GITHUB_OUTPUT"
+
       # 仓库内 wrapper 指向开发机本地 D:/Gradle_Local 的 zip，Linux CI 上不存在；
       # 仅在 CI 中改为官方下载地址，不影响本地构建
       - name: 修正 CI 的 Gradle 下载地址
@@ -76,22 +90,4 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
           allowUpdates: false
           artifacts: dist/hmz-mytv-${{ steps.version.outputs.version }}.apk
-          body: |
-            hmz-mytv Android TV 聚合播放器 v${{ steps.version.outputs.version }}
-
-            ### 本次更新
-            - **点播源开箱即用**：接入生产端 `hmz-auto-iptv-sources` 的 `mytv.json`，全新安装首启自动预置 8~24 个已验证点播站点，无需再手动填写点播源地址。
-            - **点播源双冗余**：同时预置 gh-proxy 前置代理与生产端 CF 域名直连两条互为冗余的地址，任一可达即可出结果，重复站点由聚合搜索自动去重。
-            - **点播源实测排序**：解析生产端下发的站点实测延迟 / 健康分 / 连续不可用天数，新装机（无历史命中数据）时点播源顺序即为生产端实测最优顺序，不再从零测速踩坑。
-            - **直播灾备增强**：生产端自建 CF 域名直播镜像（`tv.hmz0123.eu.cc`）并入历史源清单，作为默认源之外的第二候选。
-            - **版本递增**：`versionCode = major*10000 + minor*100 + patch`（本版 10200），可直接覆盖安装历史版本，设置与播放进度不丢。
-
-            ### 功能
-            - 遥控器焦点优化、Media3 硬解、豆瓣榜单元数据首页
-            - 直播 + 点播聚合，流式边搜边播与失败自动换线
-            - 直播源健康分与主动巡检、跨源自动灾备切换
-            - 点播源开箱即用 + 双冗余 + 实测延迟排序
-            - 配套生产端 `hmz-auto-iptv-sources` 的 `mytv.json`
-
-            安装方式：电视端 U 盘安装，或用内置设置服务（端口 10481）推送升级。
-            旧版本保留在本仓库历史 Releases 中，可随时回退。
+          bodyFile: ${{ steps.notes.outputs.body_file }}
