@@ -1,0 +1,67 @@
+name: Sync Agents Docs & Conventions Guard
+
+# 借鉴生产端 hmz-auto-iptv-sources 的「规范自我进化 + 静态护栏」机制：
+# 1. AGENTS.md 为唯一真源，GEMINI.md 推送后自动对齐并回写 main；
+# 2. tools/check_agents_conventions.py 将可机检红线固化为离线检查，随推送自动把关。
+on:
+  push:
+    branches: [main]
+    paths:
+      - "AGENTS.md"
+      - "GEMINI.md"
+      - "README.md"
+      - "tools/check_agents_conventions.py"
+      - ".github/workflows/*.yml"
+      - "docs/releases/**"
+      - "docs/optimization/**"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: repo-main-write
+  cancel-in-progress: false
+
+jobs:
+  sync-and-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Sync GEMINI.md from AGENTS.md
+        shell: bash
+        run: |
+          set -euo pipefail
+          export LC_ALL=C.UTF-8
+          if cmp -s AGENTS.md GEMINI.md; then
+            echo "AGENTS.md 与 GEMINI.md 已一致"
+            exit 0
+          fi
+          cp AGENTS.md GEMINI.md
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add GEMINI.md
+          git commit -m "docs: 同步 GEMINI.md 与 AGENTS.md [skip ci]"
+          for i in 1 2 3; do
+            if git push origin main; then
+              echo "GEMINI.md 同步已推送"
+              exit 0
+            fi
+            echo "Push attempt $i failed, rebasing..."
+            git pull --rebase origin main
+            if cmp -s AGENTS.md GEMINI.md; then
+              echo "远端已同步一致"
+              exit 0
+            fi
+          done
+          echo "Failed to push synced GEMINI.md after 3 attempts." >&2
+          exit 1
+
+      - name: Run agents conventions guard
+        run: python3 tools/check_agents_conventions.py
