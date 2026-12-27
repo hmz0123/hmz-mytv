@@ -25,3 +25,9 @@
 - **增量修改原则**：每次只修改用户指定的单个功能模块，严禁擅自重构无关文件或更改现有的 Gradle 依赖版本号。
 - **防崩溃兜底**：所有外部接口返回的 JSON 解析与网络请求必须包裹在 `try-catch` 或 `runCatching` 中，遇到单个源接口超时或格式错误时静默跳过，绝不允许导致整个 APP 闪退。
 - **注释要求**：所有新增的核心算法类（如归并算法、TS 分片测速、焦点控制）必须附带简明扼要的中文注释，方便后续维护。
+
+## 5. 文档归档规范
+- **根目录白名单**：仓库根目录仅保留 `README.md`、`AGENTS.md`、`GEMINI.md` 三个规范/说明文件；所有分析、评估、执行清单、变更说明与版本更新说明类 Markdown 一律禁止直接放在根目录。
+- **双目录分流**：`版本更新说明-vX.Y.Z.md` 等发版说明统一归档至 `docs/releases/`（与 GitHub Releases 正文对照留存）；分析、优化、审计、执行清单及变更说明统一归档至 `docs/optimization/`，与生产端 `hmz-auto-iptv-sources` 保持同目录体系。
+- **自动归档兜底**：若因任何途径将说明类 MD 推入根目录，`.github/workflows/archive-docs.yml` 会自动按上述规则 `git mv` 归位并推送回 `main`（同名文件追加 UTC 时间戳后缀，不覆盖历史文档）。
+- **发版同步**：每次打 `v*.*.*` tag 前，先在 `docs/releases/版本更新说明-<版本>.md` 留档，并同步更新 `.github/workflows/release.yml` 的 Release `body`。

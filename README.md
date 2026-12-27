@@ -158,7 +158,7 @@
 
 ## 更新日志
 
-[版本发布记录（含历史版本）](https://github.com/hmz0123/hmz-mytv/releases)
+[版本发布记录（含历史版本）](https://github.com/hmz0123/hmz-mytv/releases)；详细版本更新说明归档于 [`docs/releases/`](./docs/releases/)，分析与优化记录见 [`docs/optimization/`](./docs/optimization/)。
 
 ## 声明
 
