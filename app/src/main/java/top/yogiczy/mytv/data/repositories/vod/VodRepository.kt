@@ -349,10 +349,12 @@ class VodRepository {
         keyword: String,
         page: Int = 1,
     ): Flow<List<VodAggregatedItem>> = channelFlow {
+        // 接口列表读取、SP/JSON 解析与命中统计全部切到 IO，调用方可安全在 Main 协程 collect
+        withContext(Dispatchers.IO) {
         val searchKeyword = keyword.trim()
         if (searchKeyword.isBlank()) {
             send(emptyList())
-            return@channelFlow
+            return@withContext
         }
 
         // 1. 接口列表 + 优先级排序 + 名额分配
@@ -360,7 +362,7 @@ class VodRepository {
         if (apiList.isEmpty()) {
             log.w("聚合搜索跳过：没有可用的点播接口")
             send(emptyList())
-            return@channelFlow
+            return@withContext
         }
         val orderedApiList = VodSearchApiRanking.selectForSearch(
             sortedApiList = VodSearchApiRanking.sortByPriority(apiList, SP.vodSourceUrl),
@@ -438,6 +440,7 @@ class VodRepository {
         runCatching {
             VodSearchTitleIndex.recordTitles(mergedItemList.map { it.name })
         }
+        }
     }
 
     /**
@@ -489,14 +492,16 @@ class VodRepository {
      * 单条线路失败/超时静默跳过，不影响已 emit 的线路；调用方取消（离开详情页）时 channelFlow 自动终止。
      */
     fun getVodPlayLinesFlow(keyword: String): Flow<List<VodPlayLine>> = channelFlow {
+        // 缓存读写、聚合搜索与详情解析全部切到 IO，详情页可在 Main 协程安全 collect
+        withContext(Dispatchers.IO) {
         val searchKeyword = keyword.trim()
-        if (searchKeyword.isBlank()) return@channelFlow
+        if (searchKeyword.isBlank()) return@withContext
 
         // 缓存命中：一次性发完整结果（无需流式，本身就是即时返回）
         playLineCache[searchKeyword]?.let { entry ->
             if (System.currentTimeMillis() - entry.timestamp <= VOD_PLAY_LINE_CACHE_TTL_MS) {
                 send(entry.lines)
-                return@channelFlow
+                return@withContext
             }
             playLineCache.remove(searchKeyword)
         }
@@ -510,7 +515,7 @@ class VodRepository {
             .minByOrNull { it.name.length }
             ?: run {
                 send(emptyList())
-                return@channelFlow
+                return@withContext
             }
 
         val sourceLines = target.lines.take(Constants.VOD_DETAIL_MAX_LINE)
@@ -554,6 +559,7 @@ class VodRepository {
             if (playLineCache.size >= VOD_PLAY_LINE_CACHE_SIZE) playLineCache.clear()
             playLineCache[searchKeyword] =
                 PlayLineCacheEntry(result, System.currentTimeMillis())
+        }
         }
     }
 

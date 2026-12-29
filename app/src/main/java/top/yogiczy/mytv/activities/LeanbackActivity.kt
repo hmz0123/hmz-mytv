@@ -69,7 +69,7 @@ class LeanbackActivity : ComponentActivity() {
         }
 
         HttpServer.start(applicationContext, showToast = {
-            LeanbackToastState.I.showToast(it, id = "httpServer")
+            LeanbackToastState.showToastIfReady(it, id = "httpServer")
         })
     }
 }

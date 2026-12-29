@@ -57,6 +57,28 @@ class LeanbackToastState(private val coroutineScope: CoroutineScope) {
     companion object {
         // TODO 这种方法可能违反了 Compose 的规则
         lateinit var I: LeanbackToastState
+            private set
+
+        /** 早于首次组合的回调（如 HttpServer）暂存的提示，避免访问未初始化单例崩溃 */
+        private val pendingToasts = mutableListOf<Pair<String, String>>()
+
+        /** 供早于 Compose 组合的后台服务安全弹提示：未就绪时暂存，组合完成后回放 */
+        fun showToastIfReady(message: String, id: String = UUID.randomUUID().toString()) {
+            if (::I.isInitialized) {
+                I.showToast(message, id = id)
+            } else {
+                synchronized(pendingToasts) { pendingToasts.add(message to id) }
+            }
+        }
+
+        /** 首次组合出 ToastState 时绑定单例并回放暂存提示 */
+        internal fun attach(state: LeanbackToastState) {
+            I = state
+            synchronized(pendingToasts) {
+                pendingToasts.forEach { (message, id) -> state.showToast(message, id = id) }
+                pendingToasts.clear()
+            }
+        }
     }
 }
 
@@ -67,7 +89,7 @@ fun rememberLeanbackToastState(): LeanbackToastState {
     return remember {
         LeanbackToastState(coroutineScope)
     }.also {
-        LeanbackToastState.I = it
+        LeanbackToastState.attach(it)
         LaunchedEffect(it) { it.observe() }
     }
 }

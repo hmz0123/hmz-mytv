@@ -284,8 +284,12 @@ class LeanbackSettingsViewModel : ViewModel() {
      * 从 SP 重新读取点播源列表（用于同步扫码端推送的变更）
      */
     fun reloadVodSourceList() {
-        _vodSourceList = VodSourceRepository.getSourceList()
         _vodSourceUrl = SP.vodSourceUrl
+        // 点播源列表反序列化在 IO 线程执行，完成后回主线程更新 Compose 状态
+        viewModelScope.launch(Dispatchers.IO) {
+            val list = runCatching { VodSourceRepository.getSourceList() }.getOrDefault(emptyList())
+            withContext(Dispatchers.Main) { _vodSourceList = list }
+        }
     }
 
     /**

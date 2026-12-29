@@ -167,12 +167,22 @@ class LeanbackMainContentState(
     /** 长按左右键连续快进的任务（松开即取消），点播态专用 */
     private var vodSeekRepeatJob: Job? = null
 
+    /** 当前连续快进的步长（含方向）：同向长按幂等，反向长按切换方向 */
+    private var vodSeekRepeatDeltaMs: Long = 0L
+
     /** 点播数字跳转：正在输入的分钟数文案（空串表示未在输入），点播态专用 */
     private var _vodSeekInput by mutableStateOf("")
     val vodSeekInput get() = _vodSeekInput
 
     /** 点播数字跳转：输入超时自动确认的任务，重新输入时重置 */
     private var vodSeekInputJob: Job? = null
+
+    /** 点播快进/快退进度条快照：null 表示隐藏，长按连续快进时随每次跳转刷新 */
+    private var _vodSeekBar by mutableStateOf<VodSeekBarState?>(null)
+    val vodSeekBar get() = _vodSeekBar
+
+    /** 进度条自动隐藏任务：最后一次跳转后延迟隐藏，期间再次快进会重置计时 */
+    private var vodSeekBarHideJob: Job? = null
 
     /** 上一次点播进度落库时间：按 [Constants.VOD_PROGRESS_SAVE_INTERVAL] 节流 */
     private var lastVodProgressSaveAt = 0L
@@ -345,12 +355,14 @@ class LeanbackMainContentState(
     }
 
     /**
-     * 无感切换线路（带健康分门槛与退避）
+     * 无感切换线路（带健康分门槛、死流兜底与退避）
      *
      * 规则：
-     * 1. 候选线路的健康分必须【严格高于】当前线路才切，多路全坏时不再每 4~15 秒无限互切；
-     * 2. 同一频道 1 分钟内最多自动切 [Constants.LIVE_AUTO_SWITCH_MAX_PER_WINDOW] 次，超限即停止并提示；
-     * 3. 没有更高分线路时最多静默重连当前线路 [Constants.LIVE_RECONNECT_MAX_WITHOUT_BETTER] 次，
+     * 1. 优先切到健康分【严格高于】当前线路的候选，多路全坏时不再每 4~15 秒无限互切；
+     * 2. 没有更高分线路但有其它未沉底线路（>= [Constants.LIVE_HEALTH_SINK_THRESHOLD] 分）时，
+     *    先尝试下一条未沉底线路，避免「冻结死流无更高分 → 反复重连同一条死流」卡在播放失败页；
+     * 3. 同一频道 1 分钟内最多自动切 [Constants.LIVE_AUTO_SWITCH_MAX_PER_WINDOW] 次，超限即停止并提示；
+     * 4. 确实没有其它可用线路时最多静默重连当前线路 [Constants.LIVE_RECONNECT_MAX_WITHOUT_BETTER] 次，
      *    仍失败则彻底停止自动重试，把选择权交还用户（避免无限重启播放、无限刷提示）。
      */
     private fun switchToBestUrl(reason: String) {
@@ -361,6 +373,11 @@ class LeanbackMainContentState(
             idx != _currentIptvUrlIdx &&
                     IptvHealthRepository.scoreOf(_currentIptv.urlList[idx]) > currentScore
         }
+            // 无更高分时先试其它未沉底线路（分数可略低），仍受下方自动切源窗口限流
+            ?: _urlOrder.firstOrNull { idx ->
+                idx != _currentIptvUrlIdx &&
+                        !IptvHealthRepository.isSunk(_currentIptv.urlList[idx])
+            }
 
         if (bestUrlIdx == null) {
             if (reconnectWithoutBetterCount >= Constants.LIVE_RECONNECT_MAX_WITHOUT_BETTER) {
@@ -571,8 +588,10 @@ class LeanbackMainContentState(
         pendingVodSeekMs = request.startPositionMs.coerceAtLeast(0)
         lastVodProgressSaveAt = 0L
         lastSavedVodPositionMs = -1L
-        // 起播新片/换线路时清空数字跳转输入与倍速，避免上一次的状态残留
+        // 起播新片/换线路时清空数字跳转输入、连续快进与倍速，避免上一次的状态残留
         cancelVodSeekInput()
+        stopVodSeekRepeat()
+        hideVodSeekBar()
         // 起播新片/换线路时倍速回到原速，避免上一次的倍速残留到下一部片
         _vodPlaybackSpeed = 1f
         videoPlayerState.setPlaybackSpeed(1f)
@@ -769,6 +788,8 @@ class LeanbackMainContentState(
             .let { if (duration > 0) it.coerceAtMost(duration) else it }
 
         videoPlayerState.seekTo(target)
+        // 无论单次还是长按连续快进都刷新进度条，让跳转过程实时可见
+        showVodSeekBar(target, duration, deltaMs)
         if (!silent) {
             LeanbackToastState.I.showToast(
                 "${if (deltaMs > 0) "快进" else "快退"} ${kotlin.math.abs(deltaMs) / 1000} 秒" +
@@ -778,14 +799,42 @@ class LeanbackMainContentState(
     }
 
     /**
+     * 显示/刷新快进进度条：停手 [Constants.VOD_SEEK_BAR_HIDE_DELAY] 后自动隐藏，
+     * 长按期间每次跳转都重置计时，保证最后一次位置能停留足够时间供用户看清
+     */
+    private fun showVodSeekBar(positionMs: Long, durationMs: Long, deltaMs: Long) {
+        _vodSeekBar = VodSeekBarState(
+            positionMs = positionMs,
+            durationMs = durationMs,
+            forward = deltaMs > 0,
+        )
+        vodSeekBarHideJob?.cancel()
+        vodSeekBarHideJob = coroutineScope.launch {
+            delay(Constants.VOD_SEEK_BAR_HIDE_DELAY)
+            _vodSeekBar = null
+            vodSeekBarHideJob = null
+        }
+    }
+
+    /** 隐藏快进进度条并取消自动隐藏任务（起播新片/退出点播时避免残留） */
+    fun hideVodSeekBar() {
+        vodSeekBarHideJob?.cancel()
+        vodSeekBarHideJob = null
+        _vodSeekBar = null
+    }
+
+    /**
      * 长按左右键开始连续快进/快退（点播态）：每 [Constants.VOD_SEEK_REPEAT_INTERVAL] 前进一步，
      * 方向由 deltaMs 正负决定；同一方向重复触发只保留一个任务（幂等），松开时由 [stopVodSeekRepeat] 取消。
      */
     fun startVodSeekRepeat(deltaMs: Long) {
         if (!_isVodPlayback) return
-        // 已有同向连续快进在跑则不再重启，避免长按 repeat 反复创建任务
-        if (vodSeekRepeatJob?.isActive == true) return
-
+        // 同向长按幂等；反向长按先取消旧任务再按新方向启动，避免方向卡死
+        if (vodSeekRepeatJob?.isActive == true) {
+            if (vodSeekRepeatDeltaMs == deltaMs) return
+            stopVodSeekRepeat()
+        }
+        vodSeekRepeatDeltaMs = deltaMs
         vodSeekRepeatJob = coroutineScope.launch {
             while (isActive) {
                 vodSeekBy(deltaMs, silent = true)
@@ -794,10 +843,11 @@ class LeanbackMainContentState(
         }
     }
 
-    /** 松开左右键停止连续快进（短按的 TAP 会调用此方法复位） */
+    /** 松开左右键停止连续快进，并清除方向记录（由按键统一入口的释放回调触发） */
     fun stopVodSeekRepeat() {
         vodSeekRepeatJob?.cancel()
         vodSeekRepeatJob = null
+        vodSeekRepeatDeltaMs = 0L
     }
 
     /**
@@ -905,6 +955,11 @@ class LeanbackMainContentState(
         _vodRequest = VodPlaybackRequest()
         pendingVodSeekMs = 0L
         cancelVodSeekInput()
+        stopVodSeekRepeat()
+        hideVodSeekBar()
+        // 退出点播后倍速回到原速，避免 2.0x 等高倍速残留到直播画面
+        _vodPlaybackSpeed = 1f
+        videoPlayerState.setPlaybackSpeed(1f)
         lastVodFaultUrl = null
         lastVodFaultAt = 0L
 
@@ -982,6 +1037,13 @@ class LeanbackMainContentState(
         )
     }
 }
+
+/** 点播快进/快退进度条快照：目标位置、总时长与方向，供浮层只读渲染 */
+data class VodSeekBarState(
+    val positionMs: Long,
+    val durationMs: Long,
+    val forward: Boolean,
+)
 
 /** 毫秒 → 「时:分:秒」/「分:秒」，仅用于播放提示 */
 internal fun formatDuration(ms: Long): String {

@@ -275,6 +275,11 @@ object Constants {
     const val VOD_SEEK_INPUT_TIMEOUT = 2000L
 
     /**
+     * 点播快进/快退进度条：最后一次跳转后多久自动隐藏（毫秒）
+     */
+    const val VOD_SEEK_BAR_HIDE_DELAY = 1500L
+
+    /**
      * 点播倍速档位（循环切换顺序）
      */
     val VOD_PLAYBACK_SPEEDS = listOf(0.75f, 1f, 1.25f, 1.5f, 2f)

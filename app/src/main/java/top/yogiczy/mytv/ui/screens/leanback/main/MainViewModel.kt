@@ -82,11 +82,12 @@ class LeanbackMainViewModel : ViewModel() {
         iptvLoadJob = viewModelScope.launch {
             // 本次加载已尝试过的源：跨源灾备时据此跳过已失败过的源，避免 A→B→A 死循环
             val triedSources = mutableSetOf<String>()
-            var currentSource = SP.iptvSourceUrl
+            val initialSource = SP.iptvSourceUrl
+            var currentSource = initialSource
 
             while (true) {
                 triedSources.add(currentSource)
-                val groupList = tryLoadSourceWithRetry(currentSource)
+                val groupList = tryLoadSource(currentSource)
 
                 if (groupList != null) {
                     // 加载成功：铺列表、记录历史、拉节目单，并触发一次主动巡检
@@ -97,6 +98,8 @@ class LeanbackMainViewModel : ViewModel() {
                             iptvError = null,
                         )
                     }
+                    // 仅在候选源验证成功后才持久化切源，避免把未验证的灾备源写进主源
+                    if (currentSource != initialSource) SP.iptvSourceUrl = currentSource
                     // 历史源清单的读改写走 SP 内部锁，避免与批量导入/HTTP 推送并发时丢源
                     SP.updateIptvSourceUrlHistoryList { it + currentSource }
                     loadEpg()
@@ -119,9 +122,9 @@ class LeanbackMainViewModel : ViewModel() {
                             iptvError = "获取远程直播源失败",
                         )
                     }
-                    // 只移除「当前源」：其余历史源只是本次网络不可用、未必真失效，
-                    // 避免整体断网时把历史清单一锅端
-                    SP.updateIptvSourceUrlHistoryList { it - SP.iptvSourceUrl }
+                    // 只移除「最初的主源」（灾备切换未持久化，SP.iptvSourceUrl 仍是它）：
+                    // 其余历史源只是本次网络不可用、未必真失效，避免整体断网时把历史清单一锅端
+                    SP.updateIptvSourceUrlHistoryList { it - initialSource }
 
                     if (switchedToBuiltin) {
                         loadEpg()
@@ -133,43 +136,34 @@ class LeanbackMainViewModel : ViewModel() {
                 }
 
                 // 切到下一个候选源：先清缓存再切，否则 24 小时内 getOrRefresh 仍返回旧源缓存，
-                // 导致「切了源却还在播旧源内容」
+                // 导致「切了源却还在播旧源内容」；这里只切换本次内存中的目标，
+                // 待加载成功后才写回 SP.iptvSourceUrl，避免失败后下次开机从坏源起步
                 log.i("当前直播源不可用，切换灾备源：$nextSource")
                 runCatching { IptvRepository().clearCache() }
-                SP.iptvSourceUrl = nextSource
                 currentSource = nextSource
             }
         }
     }
 
     /**
-     * 带重试地加载单个直播源，成功返回分组列表，失败返回 null
-     * 单个源超时或格式错误只记日志静默跳过，绝不导致闪退
+     * 加载单个直播源（每个候选只尝试一次）：超时或格式错误只记日志并静默跳过，
+     * 由上层立即切下一个灾备候选，避免断网时「单源重试次数 × 候选源数」叠加导致几分钟无响应
      */
-    private suspend fun tryLoadSourceWithRetry(sourceUrl: String): IptvGroupList? {
-        for (attempt in 1..Constants.HTTP_RETRY_COUNT) {
-            _uiState.update { it.copy(iptvLoading = true, iptvError = null) }
+    private suspend fun tryLoadSource(sourceUrl: String): IptvGroupList? {
+        _uiState.update { it.copy(iptvLoading = true, iptvError = null) }
 
-            val result = runCatching {
-                withTimeout(Constants.IPTV_SOURCE_LOAD_TIMEOUT) {
-                    iptvRepository.getIptvGroupList(
-                        sourceUrl = sourceUrl,
-                        cacheTime = SP.iptvSourceCacheTime,
-                        simplify = SP.iptvSourceSimplify,
-                    )
-                }
+        val result = runCatching {
+            withTimeout(Constants.IPTV_SOURCE_LOAD_TIMEOUT) {
+                iptvRepository.getIptvGroupList(
+                    sourceUrl = sourceUrl,
+                    cacheTime = SP.iptvSourceCacheTime,
+                    simplify = SP.iptvSourceSimplify,
+                )
             }
-
-            val groupList = result.getOrNull()
-            if (groupList != null) return groupList
-
-            log.w(
-                "直播源加载失败（第 $attempt/${Constants.HTTP_RETRY_COUNT} 次）: $sourceUrl",
-                result.exceptionOrNull(),
-            )
-            if (attempt < Constants.HTTP_RETRY_COUNT) delay(Constants.HTTP_RETRY_INTERVAL)
         }
-        return null
+
+        result.exceptionOrNull()?.let { log.w("直播源加载失败：$sourceUrl", it) }
+        return result.getOrNull()
     }
 
     /**

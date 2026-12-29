@@ -58,6 +58,7 @@ import top.yogiczy.mytv.ui.screens.leanback.vod.LeanbackVodEpisodePanel
 import top.yogiczy.mytv.ui.screens.leanback.vod.LeanbackVodPanNoticePanel
 import top.yogiczy.mytv.ui.screens.leanback.vod.LeanbackVodPlaybackFailedPanel
 import top.yogiczy.mytv.ui.screens.leanback.vod.LeanbackVodSearchScreen
+import top.yogiczy.mytv.ui.screens.leanback.vod.LeanbackVodSeekBarOverlay
 import top.yogiczy.mytv.ui.screens.leanback.vod.LeanbackVodSeekInputOverlay
 import top.yogiczy.mytv.ui.utils.SP
 import top.yogiczy.mytv.ui.utils.HttpServer
@@ -187,8 +188,14 @@ fun LeanbackMainContent(
     LeanbackBackPressHandledArea(
         modifier = modifier,
         onBackPressed = {
-            // 返回键层级：数字跳转输入 → 网盘说明面板 → 点播选集面板 → 退出点播（回首页详情页 / 恢复直播）→ 直播各面板 → 上层（首页）
+            // 返回键层级：APK 安装确认 → 数字跳转输入 → 网盘说明面板 → 点播选集面板 → 退出点播（回首页详情页 / 恢复直播）
+            // → 直播各面板 → 直播态首次呼出频道列表（方便换台）→ 频道列表态再按退回点播首页（海报墙）
             when {
+                HttpServer.pendingInstallApkPath != null -> {
+                    HttpServer.clearPendingInstall()
+                    LeanbackToastState.I.showToast("已取消安装")
+                }
+
                 mainContentState.vodSeekInput.isNotEmpty() -> {
                     mainContentState.cancelVodSeekInput()
                 }
@@ -201,9 +208,6 @@ fun LeanbackMainContent(
                 mainContentState.isVodPanelVisible -> mainContentState.isVodPanelVisible = false
                 mainContentState.isVodPlayback -> exitVodToOrigin()
                 mainContentState.isPanelVisible -> mainContentState.isPanelVisible = false
-                mainContentState.isChannelListVisible -> mainContentState.isChannelListVisible =
-                    false
-
                 mainContentState.isSettingsVisible -> mainContentState.isSettingsVisible = false
                 mainContentState.isVodSearchVisible -> {
                     // 搜索页的来源是快捷面板：退出搜索回到快捷面板，而不是直接落到直播画面
@@ -212,7 +216,16 @@ fun LeanbackMainContent(
                 }
 
                 mainContentState.isQuickPanelVisible -> mainContentState.isQuickPanelVisible = false
-                else -> onBackPressed()
+                else -> {
+                    if (mainContentState.isChannelListVisible) {
+                        // 频道列表态再按返回：收起列表并交上层退回点播首页，保留海报墙入口
+                        mainContentState.isChannelListVisible = false
+                        onBackPressed()
+                    } else {
+                        // 直播播放中首次返回：呼出频道列表方便换台，不直接退出直播
+                        mainContentState.isChannelListVisible = true
+                    }
+                }
             }
         },
     ) {
@@ -297,6 +310,10 @@ fun LeanbackMainContent(
                         if (mainContentState.isVodPlayback) {
                             mainContentState.startVodSeekRepeat(Constants.VOD_SEEK_STEP)
                         }
+                    },
+                    onLongRelease = {
+                        // 松开长按左右键立即停止连续快进/快退，进度条按既定延时隐藏
+                        mainContentState.stopVodSeekRepeat()
                     },
                     onSelect = {
                         // 点播态：确认键播放/暂停；已进入失败态时确认键直接换下一条线路；
@@ -566,6 +583,25 @@ fun LeanbackMainContent(
                     seekInputProvider = { mainContentState.vodSeekInput },
                     modifier = Modifier.align(Alignment.CenterEnd).padding(end = 48.dp),
                 )
+            }
+        }
+
+        // 点播快进/快退进度条：跳转时实时显示在屏幕底部，停手后自动隐藏；不参与焦点与返回层级
+        val vodSeekBar = mainContentState.vodSeekBar
+        LeanbackVisible({
+            mainContentState.isVodPlayback
+                    && vodSeekBar != null
+                    && mainContentState.vodSeekInput.isEmpty()
+                    && !mainContentState.isVodPanelVisible
+                    && !mainContentState.isVodPlaybackFailed
+        }) {
+            Box(Modifier.fillMaxSize()) {
+                if (vodSeekBar != null) {
+                    LeanbackVodSeekBarOverlay(
+                        state = vodSeekBar,
+                        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 72.dp),
+                    )
+                }
             }
         }
 

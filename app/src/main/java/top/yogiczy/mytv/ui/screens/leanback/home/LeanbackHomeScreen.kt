@@ -32,7 +32,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -133,10 +137,28 @@ fun LeanbackHomeScreen(
         navState.detailItem = value
     }
 
-    // 收藏/历史记录变更后自增，驱动列表从 SP 重新读取
+    val ioScope = rememberCoroutineScope()
+
+    // 收藏/历史记录变更后自增，驱动列表在 IO 线程从 SP 重新读取（不在组合期做 JSON 解析）
     var recordVersion by remember { mutableIntStateOf(0) }
-    val favoriteList = remember(recordVersion) { VodLocalRecordRepository.getFavoriteList() }
-    val historyList = remember(recordVersion) { VodLocalRecordRepository.getHistoryList() }
+    var favoriteList by remember { mutableStateOf(emptyList<VodPosterItem>()) }
+    var historyList by remember { mutableStateOf(emptyList<VodPosterItem>()) }
+    var isDetailFavorite by remember { mutableStateOf(false) }
+
+    LaunchedEffect(recordVersion) {
+        val (favorites, histories) = withContext(Dispatchers.IO) {
+            VodLocalRecordRepository.getFavoriteList() to VodLocalRecordRepository.getHistoryList()
+        }
+        favoriteList = favorites
+        historyList = histories
+    }
+
+    LaunchedEffect(detailItem, recordVersion) {
+        val item = detailItem
+        isDetailFavorite = if (item == null) false else withContext(Dispatchers.IO) {
+            runCatching { VodLocalRecordRepository.isFavorite(item) }.getOrDefault(false)
+        }
+    }
 
     // 供搜索页做拼音首字母匹配的本地中文片名（海报墙 + 收藏 + 历史）
     val localTitleList = remember(uiState.items, favoriteList, historyList) {
@@ -203,14 +225,20 @@ fun LeanbackHomeScreen(
             when {
                 currentDetailItem != null -> LeanbackVodDetailScreen(
                     item = currentDetailItem,
-                    isFavorite = VodLocalRecordRepository.isFavorite(currentDetailItem),
+                    isFavorite = isDetailFavorite,
                     onFavoriteToggle = {
-                        val added = VodLocalRecordRepository.toggleFavorite(currentDetailItem)
-                        recordVersion++
-                        LeanbackToastState.I.showToast(
-                            if (added) "已收藏：${currentDetailItem.name}"
-                            else "已取消收藏：${currentDetailItem.name}"
-                        )
+                        ioScope.launch(Dispatchers.IO) {
+                            val added = runCatching {
+                                VodLocalRecordRepository.toggleFavorite(currentDetailItem)
+                            }.getOrDefault(false)
+                            withContext(Dispatchers.Main) {
+                                recordVersion++
+                                LeanbackToastState.I.showToast(
+                                    if (added) "已收藏：${currentDetailItem.name}"
+                                    else "已取消收藏：${currentDetailItem.name}"
+                                )
+                            }
+                        }
                     },
                     onSearchLines = {
                         // 带上片名进入搜索页，并记录来源详情页（返回键要回到这里）
@@ -281,17 +309,24 @@ fun LeanbackHomeScreen(
                                 items = favoriteList,
                                 emptyText = "还没有收藏影片，进入任意影片详情页按「收藏」即可",
                                 onItemSelect = { item ->
-                                    VodLocalRecordRepository.recordHistory(item)
-                                    recordVersion++
+                                    // 立即跳转保证遥控器响应，历史落库在 IO 线程执行
                                     setDetailItem(item)
+                                    ioScope.launch(Dispatchers.IO) {
+                                        runCatching { VodLocalRecordRepository.recordHistory(item) }
+                                        withContext(Dispatchers.Main) { recordVersion++ }
+                                    }
                                 },
                                 onUpToToolbar = { requestToolbarFocus() },
                                 onClear = {
-                                    VodLocalRecordRepository.clearFavorite()
-                                    recordVersion++
-                                    // 清空后「清空全部」按钮会消失，焦点交还工具栏避免丢失
-                                    requestToolbarFocus()
-                                    LeanbackToastState.I.showToast("已清空收藏")
+                                    ioScope.launch(Dispatchers.IO) {
+                                        runCatching { VodLocalRecordRepository.clearFavorite() }
+                                        withContext(Dispatchers.Main) {
+                                            recordVersion++
+                                            // 清空后「清空全部」按钮会消失，焦点交还工具栏避免丢失
+                                            requestToolbarFocus()
+                                            LeanbackToastState.I.showToast("已清空收藏")
+                                        }
+                                    }
                                 },
                             )
 
@@ -302,11 +337,15 @@ fun LeanbackHomeScreen(
                                 onItemSelect = { item -> setDetailItem(item) },
                                 onUpToToolbar = { requestToolbarFocus() },
                                 onClear = {
-                                    VodLocalRecordRepository.clearHistory()
-                                    recordVersion++
-                                    // 清空后「清空全部」按钮会消失，焦点交还工具栏避免丢失
-                                    requestToolbarFocus()
-                                    LeanbackToastState.I.showToast("已清空观看历史")
+                                    ioScope.launch(Dispatchers.IO) {
+                                        runCatching { VodLocalRecordRepository.clearHistory() }
+                                        withContext(Dispatchers.Main) {
+                                            recordVersion++
+                                            // 清空后「清空全部」按钮会消失，焦点交还工具栏避免丢失
+                                            requestToolbarFocus()
+                                            LeanbackToastState.I.showToast("已清空观看历史")
+                                        }
+                                    }
                                 },
                             )
 

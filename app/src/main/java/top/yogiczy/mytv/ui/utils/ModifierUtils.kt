@@ -243,6 +243,8 @@ private fun logLeanbackKeyDiag(
 fun Modifier.handleLeanbackKeyEvents(
     onKeyTap: Map<Int, () -> Unit> = emptyMap(),
     onKeyLongTap: Map<Int, () -> Unit> = emptyMap(),
+    /** 按键抬起/取消时触发，用于停止长按连续动作（如连续快进），不参与 TAP/LONG_TAP 去重 */
+    onKeyRelease: Map<Int, () -> Unit> = emptyMap(),
     diagTag: String = "",
 ): Modifier {
     val keyPressTracker = remember { LeanbackKeyPressTracker() }
@@ -252,7 +254,10 @@ fun Modifier.handleLeanbackKeyEvents(
         val keyCode = nativeKeyEvent.keyCode
 
         // 未注册该键 → 直接放行给后面的节点（含焦点子控件），不进入状态机
-        if (!onKeyTap.containsKey(keyCode) && !onKeyLongTap.containsKey(keyCode)) {
+        if (!onKeyTap.containsKey(keyCode)
+            && !onKeyLongTap.containsKey(keyCode)
+            && !onKeyRelease.containsKey(keyCode)
+        ) {
             logLeanbackKeyDiag(diagTag, nativeKeyEvent, ownsKey = false, result = LeanbackKeyAction.NONE)
             return@onPreviewKeyEvent false
         }
@@ -265,6 +270,11 @@ fun Modifier.handleLeanbackKeyEvents(
             hasLongTap = onKeyLongTap.containsKey(keyCode),
         )
         logLeanbackKeyDiag(diagTag, nativeKeyEvent, ownsKey = true, result = action)
+
+        // 松手即通知释放回调：无论本次是短按还是长按，都能可靠停止长按启动的连续任务
+        if (nativeKeyEvent.action != KeyEvent.ACTION_DOWN) {
+            onKeyRelease[keyCode]?.invoke()
+        }
 
         when (action) {
             LeanbackKeyAction.TAP -> onKeyTap[keyCode]?.invoke()
@@ -352,6 +362,8 @@ fun Modifier.handleLeanbackKeyEvents(
     onNumber: ((Int) -> Unit)? = null,
     onFastForward: (() -> Unit)? = null,
     onRewind: (() -> Unit)? = null,
+    /** 长按左右/上下键松开时触发，用于停止长按启动的连续动作 */
+    onLongRelease: (() -> Unit)? = null,
     diagTag: String = "",
 ) = this then handleLeanbackKeyEvents(
     onKeyTap = buildMap {
@@ -414,6 +426,19 @@ fun Modifier.handleLeanbackKeyEvents(
         onLongSelect?.let { longTap ->
             LeanbackConfirmKeyCodes.forEach { put(it, longTap) }
         }
+    },
+    onKeyRelease = if (onLongRelease == null) emptyMap() else buildMap {
+        onLongLeft?.let { put(KeyEvent.KEYCODE_DPAD_LEFT, onLongRelease) }
+        onLongRight?.let { put(KeyEvent.KEYCODE_DPAD_RIGHT, onLongRelease) }
+        onLongUp?.let {
+            put(KeyEvent.KEYCODE_DPAD_UP, onLongRelease)
+            put(KeyEvent.KEYCODE_CHANNEL_UP, onLongRelease)
+        }
+        onLongDown?.let {
+            put(KeyEvent.KEYCODE_DPAD_DOWN, onLongRelease)
+            put(KeyEvent.KEYCODE_CHANNEL_DOWN, onLongRelease)
+        }
+        onLongSelect?.let { LeanbackConfirmKeyCodes.forEach { code -> put(code, onLongRelease) } }
     },
     diagTag = diagTag,
 ).pointerInput(key) {

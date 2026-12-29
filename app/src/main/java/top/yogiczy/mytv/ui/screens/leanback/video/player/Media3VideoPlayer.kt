@@ -2,6 +2,7 @@ package top.yogiczy.mytv.ui.screens.leanback.video.player
 
 import android.content.Context
 import android.net.Uri
+import android.util.Log
 import android.view.SurfaceView
 import androidx.annotation.OptIn
 import androidx.media3.common.C
@@ -17,6 +18,7 @@ import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.rtsp.RtspMediaSource
@@ -42,8 +44,23 @@ class LeanbackMedia3VideoPlayer(
      */
     private var videoPlayer = newPlayer()
 
+    /** 看门狗判定条件诊断只打印一次，避免每秒刷日志 */
+    private var noVideoFrameDiagnosed = false
+
     /** 当前绑定的 SurfaceView：重建播放器后需要重新绑定，否则新实例没有输出面（只剩声音） */
     private var surfaceView: SurfaceView? = null
+
+    /**
+     * 当前 player 是否已绑定输出面：重复 setVideoSurfaceView 会让电视 vsyncbridge
+     * 执行 Wrapper_disconnect / MISVP_Close 断开显示窗口，导致视频解码器释放且不再恢复（只剩声音）
+     */
+    private var surfaceViewBound = false
+
+    /** 触发过「有声无画」、需要软解优先的线路地址：按线路记忆，避免软解状态黏到其它频道 */
+    private val softwareDecodeUrls = LinkedHashSet<String>()
+
+    /** 当前底层 player 是否处于软解优先模式 */
+    private var softwareDecodeEnabled = false
 
     /** 本次起播后是否已经渲染过视频帧（onRenderedFirstFrame），用于判定「有声无画」 */
     private var hasRenderedVideoFrame = false
@@ -59,7 +76,7 @@ class LeanbackMedia3VideoPlayer(
     /** 本次起播是否已上报「4K 落到软解、放弃本线路」，同一故障只上报一次 */
     private var decoderFallbackRejected = false
 
-    private fun newPlayer() = ExoPlayer.Builder(
+    private fun newPlayer(preferSoftwareDecode: Boolean = false) = ExoPlayer.Builder(
         context,
         DefaultRenderersFactory(context)
             .setExtensionRendererMode(EXTENSION_RENDERER_MODE_ON)
@@ -69,7 +86,14 @@ class LeanbackMedia3VideoPlayer(
             //        由 [rejectSoftwareDecodeForUhd] 主动放弃本线路换线，1080p 及以下继续用软解兜底
             // 注意 2：降级成功但视频轨不可用时 ExoPlayer 不会报错，只会静默只剩音频，
             //        这种情况由下方 noVideoFrameWatchdog 兜底重建/切源
-            .setEnableDecoderFallback(true),
+            .setEnableDecoderFallback(true)
+            .apply {
+                // 硬解未报错却始终不出帧（如本机 HEVC 硬解输出绑定失败）时，
+                // 由看门狗重建并启用官方软解优先选择器，落实「1080p 及以下保留软解兜底」
+                if (preferSoftwareDecode) {
+                    setMediaCodecSelector(MediaCodecSelector.PREFER_SOFTWARE)
+                }
+            },
     ).build().apply {
         playWhenReady = true
     }
@@ -133,9 +157,14 @@ class LeanbackMedia3VideoPlayer(
             videoPlayer.setMediaSource(mediaSource)
             // 重新起播时恢复播放意图：点播暂停后切集/换线路不应保持暂停状态
             videoPlayer.playWhenReady = true
-            // 换台/换线路时重新绑定输出面：上一次 stop/重建后 Surface 可能已与 renderer 解绑，
-            // 不解绑时会出现「有声音没画面」或停在上一帧
-            surfaceView?.let { videoPlayer.setVideoSurfaceView(it) }
+            // 仅在播放器尚未绑定输出面时绑定一次：同一实例上重复 setVideoSurfaceView
+            // 会触发电视显示窗口断开（Wrapper_disconnect），造成视频解码停止、只剩音频
+            if (!surfaceViewBound) {
+                surfaceView?.let {
+                    videoPlayer.setVideoSurfaceView(it)
+                    surfaceViewBound = true
+                }
+            }
             videoPlayer.prepare()
             triggerPrepared()
             // 每次起播都重置「无视频帧」看门狗
@@ -153,6 +182,7 @@ class LeanbackMedia3VideoPlayer(
      */
     private fun startNoVideoFrameWatchdog() {
         hasRenderedVideoFrame = false
+        noVideoFrameDiagnosed = false
         noVideoFrameWatchdogJob?.cancel()
         noVideoFrameWatchdogJob = coroutineScope.launch {
             // 先给足缓冲与首帧解码时间，避免把正常起播误判成无画面
@@ -182,9 +212,25 @@ class LeanbackMedia3VideoPlayer(
         if (hasRenderedVideoFrame) return false
         if (videoPlayer.playbackState != Player.STATE_READY) return false
         if (!videoPlayer.playWhenReady) return false
-        if (metadata.audioDecoder.isEmpty()) return false
-
-        return videoPlayer.currentTracks.groups.any { it.type == C.TRACK_TYPE_VIDEO }
+        // 音频正常：解码器名已知，或存在已选中的音轨（避免 metadata 事件漏报导致看门狗失效）
+        val audioActive = metadata.audioDecoder.isNotEmpty() ||
+                videoPlayer.currentTracks.groups.any {
+                    it.type == C.TRACK_TYPE_AUDIO && it.isSelected
+                }
+        val hasVideoTrack = videoPlayer.currentTracks.groups.any {
+            it.type == C.TRACK_TYPE_VIDEO
+        }
+        val stalled = audioActive && hasVideoTrack
+        if (!stalled && !noVideoFrameDiagnosed) {
+            noVideoFrameDiagnosed = true
+            Log.w(
+                "Media3VideoPlayer",
+                "有声无画判定未触发: audioDecoder=${metadata.audioDecoder}, audioActive=$audioActive, " +
+                        "hasVideoTrack=$hasVideoTrack, state=${videoPlayer.playbackState}, " +
+                        "playWhenReady=${videoPlayer.playWhenReady}, rendered=$hasRenderedVideoFrame"
+            )
+        }
+        return stalled
     }
 
     /**
@@ -362,9 +408,15 @@ class LeanbackMedia3VideoPlayer(
 
     private val eventLogger = EventLogger()
 
+    // 放在所有监听器属性之后执行：首次起播可能在 initialize() 之前发生，
+    // 若等 DisposableEffect 再注册会漏掉 onAudioDecoderInitialized，导致「有声无画」看门狗永不触发
+    init {
+        attachPlayerListeners(videoPlayer)
+    }
+
     override fun initialize() {
         super.initialize()
-        attachPlayerListeners(videoPlayer)
+        // 监听器已在构造完成后的 init 块中挂载，这里不重复注册（避免重复 EventLogger 与回调）
     }
 
     override fun release() {
@@ -387,13 +439,32 @@ class LeanbackMedia3VideoPlayer(
      *
      * 必须在主线程调用（ExoPlayer 只能在创建它的线程上操作）。
      */
-    override fun rebuild(url: String) {
+    /** 替换底层 player 实例（输出面由下一次 prepare 按幂等规则统一绑定一次） */
+    private fun replacePlayer(preferSoftwareDecode: Boolean) {
         val oldPlayer = videoPlayer
-        videoPlayer = newPlayer()
+        videoPlayer = newPlayer(preferSoftwareDecode)
         attachPlayerListeners(videoPlayer)
         runCatching { oldPlayer.removeListener(playerListener) }
         runCatching { oldPlayer.release() }
-        surfaceView?.let { videoPlayer.setVideoSurfaceView(it) }
+        surfaceViewBound = false
+        softwareDecodeEnabled = preferSoftwareDecode
+    }
+
+    override fun rebuild(url: String) {
+        // 仅在 1080p 及以下启用软解优先（4K 及以上仍由 DecoderFallbackPolicy 放弃本线路换线）
+        val preferSoftwareDecode = !DecoderFallbackPolicy.exceedsSoftDecodeCapability(
+            activeVideoWidth, activeVideoHeight
+        )
+        if (preferSoftwareDecode) {
+            synchronized(softwareDecodeUrls) {
+                softwareDecodeUrls.add(url)
+                // 上限保护：避免长期运行累积过多失效线路地址
+                while (softwareDecodeUrls.size > 32) {
+                    softwareDecodeUrls.remove(softwareDecodeUrls.first())
+                }
+            }
+        }
+        replacePlayer(preferSoftwareDecode)
         prepare(url)
     }
 
@@ -401,6 +472,12 @@ class LeanbackMedia3VideoPlayer(
     override fun prepare(url: String) {
         contentTypeAttempts.clear()
         sslRetriedHosts.clear()
+        // 按线路自动切换硬解/软解实例：换到其它频道自动恢复硬解优先，
+        // 切回曾触发「有声无画」的线路才沿用软解
+        val needSoftwareDecode = synchronized(softwareDecodeUrls) { url in softwareDecodeUrls }
+        if (needSoftwareDecode != softwareDecodeEnabled) {
+            replacePlayer(needSoftwareDecode)
+        }
         prepare(Uri.parse(url))
     }
 
@@ -428,9 +505,12 @@ class LeanbackMedia3VideoPlayer(
     override fun isPlaying(): Boolean = videoPlayer.isPlaying
 
     override fun setVideoSurfaceView(surfaceView: SurfaceView) {
-        // 记录输出面：重建播放器 / 换台时需要重新绑定，避免新实例没有画面输出
+        // 同一输出面已绑定时跳过：Compose AndroidView.update 每次重组都会调用此方法，
+        // 重复绑定会断开电视显示窗口并释放视频解码器（只剩声音）
+        if (surfaceViewBound && this.surfaceView === surfaceView) return
         this.surfaceView = surfaceView
         videoPlayer.setVideoSurfaceView(surfaceView)
+        surfaceViewBound = true
     }
 }
 

@@ -19,6 +19,7 @@ import top.yogiczy.mytv.data.repositories.epg.fetcher.EpgFetcher
 import top.yogiczy.mytv.data.utils.EpgChannelNameNormalizer
 import top.yogiczy.mytv.utils.Logger
 import java.io.StringReader
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
@@ -116,15 +117,25 @@ class EpgRepository : FileCacheRepository("epg_v2.json") {
                 return@withContext EpgList()
             }
 
+            // 缓存按「EPG 地址 + 频道集」摘要区分：同日换源或换直播源不会误读旧缓存
+            val cacheKey = MessageDigest.getInstance("SHA-256")
+                .digest((xmlUrl + "|" + filteredChannels.sorted().joinToString(",")).toByteArray())
+                .take(6).joinToString("") { "%02x".format(it) }
+            useCacheFile("epg_v2_$cacheKey.json")
+
             val dateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
 
             val xmlJson = getOrRefresh({ lastModified, _ ->
                 dateFormat.format(System.currentTimeMillis()) != dateFormat.format(lastModified)
             }) {
                 val xmlString = epgXmlRepository.getEpgXml(xmlUrl)
-                Json.encodeToString(parseFromXml(xmlString, filteredChannels).value)
+                val epgList = if (xmlString.isBlank()) emptyList()
+                else parseFromXml(xmlString, filteredChannels).value
+                // 无有效频道时返回空串，由 FileCacheRepository 跳过写缓存
+                if (epgList.isEmpty()) "" else Json.encodeToString(epgList)
             }
 
+            if (xmlJson.isBlank()) return@withContext EpgList()
             EpgList(Json.decodeFromString<List<Epg>>(xmlJson))
         } catch (ex: Exception) {
             log.e("获取节目单失败", ex)
@@ -180,8 +191,15 @@ private class EpgXmlRepository : FileCacheRepository("epg.xml") {
      * 获取xml
      */
     suspend fun getEpgXml(url: String): String {
+        // 按 URL 摘要区分缓存文件，同日切换 EPG 地址不会误用旧 XML
+        val key = MessageDigest.getInstance("SHA-256")
+            .digest(url.toByteArray())
+            .take(6).joinToString("") { "%02x".format(it) }
+        useCacheFile("epg_${key}.xml")
         return getOrRefresh(0) {
-            fetchXml(url)
+            val xml = fetchXml(url)
+            // DefaultEpgFetcher 对不支持格式只返回 XML 声明，视为空结果不落盘
+            if (xml.contains("<channel") || xml.contains("<programme")) xml else ""
         }
     }
 }

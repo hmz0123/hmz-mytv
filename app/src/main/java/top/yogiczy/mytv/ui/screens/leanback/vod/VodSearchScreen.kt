@@ -43,9 +43,11 @@ import androidx.tv.foundation.lazy.list.items
 import androidx.tv.foundation.lazy.list.itemsIndexed
 import androidx.tv.material3.ButtonDefaults
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import top.yogiczy.mytv.data.entities.VodAggregatedItem
 import top.yogiczy.mytv.data.entities.VodItem
 import top.yogiczy.mytv.data.entities.VodPlaybackRequest
@@ -196,10 +198,6 @@ fun LeanbackVodSearchScreen(
             LeanbackToastState.I.showToast("请先输入搜索关键词")
             return
         }
-        if (VodSourceRepository.getSourceList().isEmpty()) {
-            LeanbackToastState.I.showToast("请先在设置-点播源中添加点播源")
-            return
-        }
         // 防抖：同一关键词正在搜索时直接忽略，不重复发请求；换关键词则取消上一次重新开始
         if (searching && searchKeyword == searchingKeyword) return
 
@@ -216,6 +214,17 @@ fun LeanbackVodSearchScreen(
             var rawCount = 0
             // 离开界面/换关键词导致的取消：不需要再弹收尾提示
             var cancelled = false
+
+            // 源列表读取含 JSON 反序列化，切到 IO 线程；无点播源时退出并提示
+            val hasSource = withContext(Dispatchers.IO) {
+                runCatching { VodSourceRepository.getSourceList().isNotEmpty() }.getOrDefault(false)
+            }
+            if (!hasSource) {
+                cancelled = true
+                searching = false
+                LeanbackToastState.I.showToast("请先在设置-点播源中添加点播源")
+                return@launch
+            }
 
             try {
                 vodRepository.searchVodListAggregatedFlow(searchKeyword).collect { partial ->

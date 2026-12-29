@@ -11,7 +11,16 @@ import java.io.File
 abstract class FileCacheRepository(
     private val fileName: String,
 ) {
-    private fun getCacheFile() = File(AppGlobal.cacheDir, fileName)
+    /** 当前缓存文件名：默认取构造参数，可按请求上下文切换（如不同 EPG 源/频道集） */
+    @Volatile
+    private var activeFileName = fileName
+
+    /** 切换本次读取/写入使用的缓存文件名（需为合法文件名） */
+    protected fun useCacheFile(name: String) {
+        activeFileName = name
+    }
+
+    private fun getCacheFile() = File(AppGlobal.cacheDir, activeFileName)
 
     private suspend fun getCacheData(): String? = withContext(Dispatchers.IO) {
         val file = getCacheFile()
@@ -60,15 +69,16 @@ abstract class FileCacheRepository(
 
         if (data.isNullOrBlank()) {
             data = refreshOp()
-            setCacheData(data)
+            // 空结果（如不支持的 EPG 格式）不落盘，避免把空桩缓存一整天
+            if (data.isNotBlank()) setCacheData(data)
         }
 
         return data
     }
 
     companion object {
-        /** cacheDir 下按前缀命名的缓存文件（海报、点播源解析结果等） */
-        private val CACHE_FILE_PREFIXES = listOf("poster_", "vod_")
+        /** cacheDir 下按前缀命名的缓存文件（海报、点播源解析结果、按源区分的 EPG 等） */
+        private val CACHE_FILE_PREFIXES = listOf("poster_", "vod_", "epg_")
 
         /** cacheDir 下按固定文件名存放的缓存（iptv.txt / epg.json 为旧版本文件名，保留用于清理残留） */
         private val CACHE_FILE_NAMES = listOf(
