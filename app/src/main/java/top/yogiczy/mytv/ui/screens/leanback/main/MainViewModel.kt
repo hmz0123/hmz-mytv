@@ -33,6 +33,9 @@ class LeanbackMainViewModel : ViewModel() {
     private var iptvLoadJob: Job? = null
     private var epgLoadJob: Job? = null
 
+    /** 外网直播源最近一次全部候选失败时间：30 秒冷却，避免面板开关反复触发弱网请求 */
+    private var lastIptvLoadFailAt = 0L
+
     init {
         // 启动阶段绝不发起网络请求：仅尝试解析本地缓存（纯文件读取，毫秒级），
         // 无缓存/解析失败则改用内置兜底直播源，界面立刻可用
@@ -78,6 +81,8 @@ class LeanbackMainViewModel : ViewModel() {
      */
     fun loadIptvSource() {
         if (iptvLoadJob?.isActive == true) return
+        // 全部候选刚失败过，30 秒内不再重复请求（面板开关会再次触发本方法）
+        if (lastIptvLoadFailAt > 0 && System.currentTimeMillis() - lastIptvLoadFailAt < 30_000L) return
 
         iptvLoadJob = viewModelScope.launch {
             // 本次加载已尝试过的源：跨源灾备时据此跳过已失败过的源，避免 A→B→A 死循环
@@ -90,6 +95,7 @@ class LeanbackMainViewModel : ViewModel() {
                 val groupList = tryLoadSource(currentSource)
 
                 if (groupList != null) {
+                    lastIptvLoadFailAt = 0L
                     // 加载成功：铺列表、记录历史、拉节目单，并触发一次主动巡检
                     _uiState.update {
                         it.copy(
@@ -112,6 +118,7 @@ class LeanbackMainViewModel : ViewModel() {
                     .firstOrNull { it.isNotBlank() && it !in triedSources }
 
                 if (nextSource == null) {
+                    lastIptvLoadFailAt = System.currentTimeMillis()
                     // 全部候选源都失败：降级到内置兜底直播源，外网不可用时用户依然有台可看
                     val switchedToBuiltin = _uiState.value.iptvGroupList.iptvList.isEmpty() &&
                             loadBuiltinIptvSource()

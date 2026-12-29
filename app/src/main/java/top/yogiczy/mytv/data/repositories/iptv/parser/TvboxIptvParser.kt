@@ -25,10 +25,12 @@ class TvboxIptvParser : IptvParser {
                 val res = line.replace("，", ",").split(",")
                 if (res.size < 2) return@forEach
 
+                val rawName = res[0].trim()
+                val normalizedName = LiveChannelNameNormalizer.normalize(rawName)
                 iptvList.addAll(res[1].split("#").map { url ->
                     IptvResponseItem(
-                        name = res[0].trim(),
-                        channelName = res[0].trim(),
+                        name = normalizedName,
+                        channelName = rawName,
                         groupName = groupName?.trim() ?: "其他",
                         url = url.trim(),
                     )

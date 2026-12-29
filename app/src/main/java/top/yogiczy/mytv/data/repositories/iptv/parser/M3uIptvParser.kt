@@ -25,9 +25,10 @@ class M3uIptvParser : IptvParser {
             val url = lines.getOrNull(index + 1)?.trim().orEmpty()
             if (url.isBlank()) return@forEachIndexed
 
+            val rawName = name.trim()
             iptvList.add(
                 IptvResponseItem(
-                    name = name.trim(),
+                    name = LiveChannelNameNormalizer.normalize(rawName),
                     channelName = channelName.trim(),
                     groupName = groupName.trim(),
                     url = url,

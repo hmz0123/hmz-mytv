@@ -14,6 +14,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DecoderCounters
 import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
@@ -46,6 +47,7 @@ class LeanbackMedia3VideoPlayer(
 
     /** 看门狗判定条件诊断只打印一次，避免每秒刷日志 */
     private var noVideoFrameDiagnosed = false
+    private var noAudioFrameDiagnosed = false
 
     /** 当前绑定的 SurfaceView：重建播放器后需要重新绑定，否则新实例没有输出面（只剩声音） */
     private var surfaceView: SurfaceView? = null
@@ -59,11 +61,26 @@ class LeanbackMedia3VideoPlayer(
     /** 触发过「有声无画」、需要软解优先的线路地址：按线路记忆，避免软解状态黏到其它频道 */
     private val softwareDecodeUrls = LinkedHashSet<String>()
 
+    /**
+     * 历史上真实渲染出视频帧的线路地址：用于「先有画面、中途视频轨消失」的诊断与判定
+     *
+     * 真机取证（江苏卫视）：TS/PES 持续报 Unexpected start code prefix 后，PMT 不再包含视频轨，
+     * currentTracks 里 hasVideoTrack=false，原看门狗都要求 hasVideoTrack=true 而全部失效，
+     * 造成无限有声黑屏、永不自动换线。音视频双轨门禁下纯音频流同样判为异常，
+     * 该记忆主要用于区分「起播即无视频」与「中途丢视频轨」以便日志定位。
+     */
+    private val videoSeenUrls = LinkedHashSet<String>()
+
     /** 当前底层 player 是否处于软解优先模式 */
     private var softwareDecodeEnabled = false
 
     /** 本次起播后是否已经渲染过视频帧（onRenderedFirstFrame），用于判定「有声无画」 */
     private var hasRenderedVideoFrame = false
+
+    /** 视频解码器输出帧计数心跳：识别「先有画面、中途视频输出归零」的有声黑屏 */
+    private var videoCounters: DecoderCounters? = null
+    private var lastRenderedOutputCount = -1
+    private var lastVideoOutputAtMs = 0L
 
     /** 视频帧看门狗：持续没有视频帧但音频正常时触发兜底，起播时重置 */
     private var noVideoFrameWatchdogJob: Job? = null
@@ -117,6 +134,8 @@ class LeanbackMedia3VideoPlayer(
         activeVideoHeight = 0
         activeVideoDecoder = ""
         decoderFallbackRejected = false
+        // 清空上一条线路的解码器名，避免旧值让新线路的「有画无声」判定失效
+        metadata = metadata.copy(audioDecoder = "", videoDecoder = "")
 
         val dataSourceFactory =
             DefaultDataSource.Factory(context, DefaultHttpDataSource.Factory().apply {
@@ -167,7 +186,9 @@ class LeanbackMedia3VideoPlayer(
             }
             videoPlayer.prepare()
             triggerPrepared()
-            // 每次起播都重置「无视频帧」看门狗
+            // 每次起播都重置「无视频帧」看门狗与视频输出心跳
+            lastRenderedOutputCount = -1
+            lastVideoOutputAtMs = 0L
             startNoVideoFrameWatchdog()
         }
         updatePositionJob?.cancel()
@@ -175,36 +196,94 @@ class LeanbackMedia3VideoPlayer(
     }
 
     /**
-     * 启动「有声无画」看门狗
-     * 判定条件见 [isAudioOnlyStall]；起播宽限期后每 1 秒复查一次，命中即回调一次后退出。
-     * 典型场景：4K/HDR 直播流超出该机解码能力，硬解初始化失败被 decoderFallback 静默跳过只剩音频轨；
-     * 或连续快速换台时同一个 player 实例复用，video renderer 被禁用。
+     * 启动「音视频双轨完整性」看门狗（直播与点播统一生效）
+     *
+     * 策略：玩家要求画面与声音同时存在，不允许「有声无画」或「有画无声」默默播放。
+     * 起播宽限 [NO_VIDEO_FRAME_TIMEOUT_MS] 后每 1 秒复查一次，命中即回调一次后退出：
+     * - [isAudioOnlyStall] / [isMidPlaybackVideoStall] → [triggerNoVideoFrame]（缺画面，含纯音频流、视频轨消失）
+     * - [isMissingAudioTrack] → [triggerNoAudioFrame]（缺声音，画面正常但无音频轨）
      */
     private fun startNoVideoFrameWatchdog() {
         hasRenderedVideoFrame = false
         noVideoFrameDiagnosed = false
+        noAudioFrameDiagnosed = false
         noVideoFrameWatchdogJob?.cancel()
         noVideoFrameWatchdogJob = coroutineScope.launch {
-            // 先给足缓冲与首帧解码时间，避免把正常起播误判成无画面
+            // 先给足缓冲与首帧解码时间，避免把正常起播误判成无画面/无声音
             delay(NO_VIDEO_FRAME_TIMEOUT_MS)
             while (true) {
-                if (isAudioOnlyStall()) {
-                    triggerNoVideoFrame()
-                    return@launch
+                // 以视频解码器渲染输出计数作为帧心跳：正常播放持续增长，PES 损坏/解码停摆则冻结
+                val rendered = videoCounters?.renderedOutputBufferCount ?: 0
+                if (rendered != lastRenderedOutputCount) {
+                    lastRenderedOutputCount = rendered
+                    lastVideoOutputAtMs = System.currentTimeMillis()
+                }
+                if (videoPlayer.playbackState == Player.STATE_READY && videoPlayer.playWhenReady) {
+                    if (isAudioOnlyStall() || isMidPlaybackVideoStall()) {
+                        triggerNoVideoFrame()
+                        return@launch
+                    }
+                    if (isMissingAudioTrack()) {
+                        triggerNoAudioFrame()
+                        return@launch
+                    }
                 }
                 delay(1000)
             }
         }
     }
 
+    /** 当前线路历史上是否曾真实出过画面（用于视频轨中途消失的判定） */
+    private fun currentUrlHadVideo(): Boolean {
+        val url = videoPlayer.currentMediaItem?.localConfiguration?.uri?.toString() ?: return false
+        return synchronized(videoSeenUrls) { url in videoSeenUrls }
+    }
+
+    /** 当前轨道是否仍存在视频轨 */
+    private fun hasVideoTrackNow(): Boolean = videoPlayer.currentTracks.groups.any {
+        it.type == C.TRACK_TYPE_VIDEO
+    }
+
+    /** 音频是否仍在正常解码（用于排除整路断流/已暂停） */
+    private fun isAudioActive(): Boolean = metadata.audioDecoder.isNotEmpty() ||
+            videoPlayer.currentTracks.groups.any {
+                it.type == C.TRACK_TYPE_AUDIO && it.isSelected
+            }
+
     /**
-     * 判定「有声无画」
+     * 判定「中途失画」：曾渲染过视频帧，但最近 [NO_VIDEO_FRAME_TIMEOUT_MS] 内
+     * 视频解码器渲染输出计数不再增长，同时音频仍在正常解码（典型：HLS TS/PES 分片损坏、
+     * 视频轨从 PMT 中消失）。原 [isAudioOnlyStall] 只覆盖「从未出帧」，
+     * 无法识别播一会后视频停摆或视频轨被移除的场景。
+     */
+    private fun isMidPlaybackVideoStall(): Boolean {
+        if (decoderFallbackRejected || !hasRenderedVideoFrame) return false
+        if (videoPlayer.playbackState != Player.STATE_READY || !videoPlayer.playWhenReady) return false
+        if (!isAudioActive()) return false
+        // 音视频双轨门禁：音频正常但视频输出停摆即异常，不再豁免纯音频流
+        val silentMs = System.currentTimeMillis() - lastVideoOutputAtMs
+        val stalled = lastVideoOutputAtMs > 0 && silentMs >= NO_VIDEO_FRAME_TIMEOUT_MS
+        if (stalled && !noVideoFrameDiagnosed) {
+            noVideoFrameDiagnosed = true
+            Log.w(
+                "Media3VideoPlayer",
+                "检测到中途失画(视频输出停滞): url=${videoPlayer.currentMediaItem?.localConfiguration?.uri}, " +
+                        "renderedOutput=$lastRenderedOutputCount, silentMs=$silentMs, " +
+                        "hasVideoTrack=${hasVideoTrackNow()}, hadVideoBefore=${currentUrlHadVideo()}"
+            )
+        }
+        return stalled
+    }
+
+    /**
+     * 判定「有声无画」（直播与点播统一生效）
      * 1. 已 READY 且允许播放（排除还没起播/暂停）；
-     * 2. 音频解码器已初始化（排除整体没起来的黑屏）；
-     * 3. 媒体里确实存在视频轨（纯音频流如广播频道不做兜底）；
-     * 4. 起播至今没有任何视频帧渲染回调 —— 视频轨存在却一帧都没出，
-     *    说明选轨/解码器初始化被静默跳过（硬解降级后 renderer disabled）。
+     * 2. 音频解码器已初始化或存在已选中音轨；
+     * 3. 起播至今没有任何视频帧渲染回调 —— 包括「线路本身无视频轨（如江苏卫视纯音频 HLS）」
+     *    与「视频轨存在但选轨/解码器被静默跳过」两类。
      *
+     * 按用户要求，播放器要求画面与声音同时存在，因此不再对纯音频流豁免：
+     * 音频正常却长时间无画面，一律交由上层重建或换线并明确提示。
      * 已经因「4K 落到软解」上报过换线时不再兜底：那时重建成软解也一样放不动。
      */
     private fun isAudioOnlyStall(): Boolean {
@@ -213,24 +292,36 @@ class LeanbackMedia3VideoPlayer(
         if (videoPlayer.playbackState != Player.STATE_READY) return false
         if (!videoPlayer.playWhenReady) return false
         // 音频正常：解码器名已知，或存在已选中的音轨（避免 metadata 事件漏报导致看门狗失效）
-        val audioActive = metadata.audioDecoder.isNotEmpty() ||
-                videoPlayer.currentTracks.groups.any {
-                    it.type == C.TRACK_TYPE_AUDIO && it.isSelected
-                }
-        val hasVideoTrack = videoPlayer.currentTracks.groups.any {
-            it.type == C.TRACK_TYPE_VIDEO
-        }
-        val stalled = audioActive && hasVideoTrack
-        if (!stalled && !noVideoFrameDiagnosed) {
+        val audioActive = isAudioActive()
+        if (!audioActive && !noVideoFrameDiagnosed) {
             noVideoFrameDiagnosed = true
             Log.w(
                 "Media3VideoPlayer",
-                "有声无画判定未触发: audioDecoder=${metadata.audioDecoder}, audioActive=$audioActive, " +
-                        "hasVideoTrack=$hasVideoTrack, state=${videoPlayer.playbackState}, " +
-                        "playWhenReady=${videoPlayer.playWhenReady}, rendered=$hasRenderedVideoFrame"
+                "无画面判定未触发(音频也未就绪): audioDecoder=${metadata.audioDecoder}, " +
+                        "hasVideoTrack=${hasVideoTrackNow()}, state=${videoPlayer.playbackState}, " +
+                        "playWhenReady=${videoPlayer.playWhenReady}"
             )
         }
-        return stalled
+        return audioActive
+    }
+
+    /**
+     * 判定「有画无声」：视频已持续渲染，但超过宽限期始终没有音频轨/音频解码器。
+     * 与 [isAudioOnlyStall] 对称，落实直播/点播画面与声音同时存在的要求。
+     */
+    private fun isMissingAudioTrack(): Boolean {
+        if (!hasRenderedVideoFrame) return false
+        if (isAudioActive()) return false
+        if (!noAudioFrameDiagnosed) {
+            noAudioFrameDiagnosed = true
+            Log.w(
+                "Media3VideoPlayer",
+                "检测到有画无声: url=${videoPlayer.currentMediaItem?.localConfiguration?.uri}, " +
+                        "renderedOutput=$lastRenderedOutputCount, " +
+                        "hasAudioTrack=${videoPlayer.currentTracks.groups.any { it.type == C.TRACK_TYPE_AUDIO }}"
+            )
+        }
+        return true
     }
 
     /**
@@ -403,6 +494,29 @@ class LeanbackMedia3VideoPlayer(
             renderTimeMs: Long,
         ) {
             hasRenderedVideoFrame = true
+            videoPlayer.currentMediaItem?.localConfiguration?.uri?.toString()?.let { url ->
+                synchronized(videoSeenUrls) {
+                    videoSeenUrls.add(url)
+                    // 上限保护：避免长期运行累积过多线路地址
+                    while (videoSeenUrls.size > 64) {
+                        videoSeenUrls.remove(videoSeenUrls.first())
+                    }
+                }
+            }
+        }
+
+        override fun onVideoEnabled(
+            eventTime: AnalyticsListener.EventTime,
+            decoderCounters: DecoderCounters,
+        ) {
+            videoCounters = decoderCounters
+        }
+
+        override fun onVideoDisabled(
+            eventTime: AnalyticsListener.EventTime,
+            decoderCounters: DecoderCounters,
+        ) {
+            videoCounters = null
         }
     }
 

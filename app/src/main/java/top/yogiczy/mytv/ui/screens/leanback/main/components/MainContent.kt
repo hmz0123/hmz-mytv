@@ -27,7 +27,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.launch
 import top.yogiczy.mytv.data.entities.EpgList
 import top.yogiczy.mytv.data.entities.EpgList.Companion.currentProgrammes
@@ -37,14 +36,12 @@ import top.yogiczy.mytv.data.entities.IptvGroupList.Companion.iptvList
 import top.yogiczy.mytv.data.entities.VodPlaybackRequest
 import top.yogiczy.mytv.data.repositories.FileCacheRepository
 import top.yogiczy.mytv.data.utils.Constants
-import top.yogiczy.mytv.ui.screens.leanback.classicpanel.LeanbackClassicPanelScreen
 import top.yogiczy.mytv.ui.screens.leanback.components.LeanbackConfirmDialog
 import top.yogiczy.mytv.ui.screens.leanback.components.LeanbackVisible
 import top.yogiczy.mytv.ui.screens.leanback.monitor.LeanbackMonitorScreen
 import top.yogiczy.mytv.ui.screens.leanback.panel.LeanbackPanelChannelNoSelectScreen
 import top.yogiczy.mytv.ui.screens.leanback.panel.LeanbackPanelChannelListScreen
 import top.yogiczy.mytv.ui.screens.leanback.panel.LeanbackPanelDateTimeScreen
-import top.yogiczy.mytv.ui.screens.leanback.panel.LeanbackPanelScreen
 import top.yogiczy.mytv.ui.screens.leanback.panel.LeanbackPanelTempScreen
 import top.yogiczy.mytv.ui.screens.leanback.panel.rememberLeanbackPanelChannelNoSelectState
 import top.yogiczy.mytv.ui.screens.leanback.quickpanel.LeanbackQuickPanelScreen
@@ -110,19 +107,13 @@ fun LeanbackMainContent(
         }
     )
 
-    // 用户打开选台/快捷面板/全部频道列表时若还没有直播源数据，按需触发一次异步加载（不阻塞界面）
+    // 启动零联网：进入直播页即按需触发一次生产端外网直播源加载，成功后覆盖首屏内置兜底；
+    // 打开选台/快捷面板/频道列表时亦允许重试，loadIptvSource 内部单飞 + 失败冷却防止请求堆积
     LaunchedEffect(
-        mainContentState.isPanelVisible,
         mainContentState.isQuickPanelVisible,
         mainContentState.isChannelListVisible,
     ) {
-        if ((mainContentState.isPanelVisible
-                    || mainContentState.isQuickPanelVisible
-                    || mainContentState.isChannelListVisible)
-            && iptvGroupList.iptvList.isEmpty()
-        ) {
-            onRequestIptvSource()
-        }
+        onRequestIptvSource()
     }
 
     // 从首页点播详情/搜索确认后：用同一个播放器起播点播，进入点播态（键位与直播隔离）
@@ -148,11 +139,23 @@ fun LeanbackMainContent(
             onRequestIptvSource()
         }
     }
+    /**
+     * 呼出左侧频道列表：直接展开当前播放频道所属分组，
+     * 焦点与高亮落在组内「正在播放的频道」上，方便直播中一键换台
+     */
+    fun openChannelList() {
+        mainContentState.isChannelListVisible = true
+        val groupIdx = mainContentState.currentIptvGroupIdx()
+        mainContentState.channelListExpandedGroupIdx = groupIdx
+        mainContentState.channelListFocusedRowKey =
+            mainContentState.channelListPlayingChannelRowKey(groupIdx)
+                ?: mainContentState.channelListGroupRowKey(groupIdx)
+    }
+
     // 焦点恢复：只在「遮挡界面关闭」的时机请求一次焦点，
     // 取代原先 while(true)+delay(100) 的无限轮询（每秒 10 次 requestFocus 会持续唤醒主线程，
     // 还会抢走新出现的可聚焦节点，是遥控器「要点两次」的常见根因）
     LaunchedEffect(
-        mainContentState.isPanelVisible,
         mainContentState.isSettingsVisible,
         mainContentState.isQuickPanelVisible,
         mainContentState.isVodSearchVisible,
@@ -166,8 +169,7 @@ fun LeanbackMainContent(
         panelChannelNoSelectState.channelNo,
         HttpServer.pendingInstallApkPath,
     ) {
-        if (mainContentState.isPanelVisible
-            || mainContentState.isSettingsVisible
+        if (mainContentState.isSettingsVisible
             || mainContentState.isQuickPanelVisible
             || mainContentState.isVodSearchVisible
             || mainContentState.isVodPanelVisible
@@ -207,7 +209,6 @@ fun LeanbackMainContent(
 
                 mainContentState.isVodPanelVisible -> mainContentState.isVodPanelVisible = false
                 mainContentState.isVodPlayback -> exitVodToOrigin()
-                mainContentState.isPanelVisible -> mainContentState.isPanelVisible = false
                 mainContentState.isSettingsVisible -> mainContentState.isSettingsVisible = false
                 mainContentState.isVodSearchVisible -> {
                     // 搜索页的来源是快捷面板：退出搜索回到快捷面板，而不是直接落到直播画面
@@ -218,12 +219,20 @@ fun LeanbackMainContent(
                 mainContentState.isQuickPanelVisible -> mainContentState.isQuickPanelVisible = false
                 else -> {
                     if (mainContentState.isChannelListVisible) {
-                        // 频道列表态再按返回：收起列表并交上层退回点播首页，保留海报墙入口
-                        mainContentState.isChannelListVisible = false
-                        onBackPressed()
+                        if (mainContentState.channelListExpandedGroupIdx != null) {
+                            // 频道级按返回：收起组内频道，焦点精确回到该分组行
+                            val groupIdx = mainContentState.channelListExpandedGroupIdx!!
+                            mainContentState.channelListExpandedGroupIdx = null
+                            mainContentState.channelListFocusedRowKey =
+                                mainContentState.channelListGroupRowKey(groupIdx)
+                        } else {
+                            // 分组级再按返回：收起列表并交上层退回点播首页，保留海报墙入口
+                            mainContentState.isChannelListVisible = false
+                            onBackPressed()
+                        }
                     } else {
-                        // 直播播放中首次返回：呼出频道列表方便换台，不直接退出直播
-                        mainContentState.isChannelListVisible = true
+                        // 直播播放中首次返回：展开当前频道所在分组并把焦点落在正在播放频道上
+                        openChannelList()
                     }
                 }
             }
@@ -240,13 +249,13 @@ fun LeanbackMainContent(
                 .handleLeanbackKeyEvents(
                     onKeyTap = mapOf(
                         KeyEvent.KEYCODE_GUIDE to {
-                            if (!mainContentState.isVodPlayback) mainContentState.isChannelListVisible = true
+                            if (!mainContentState.isVodPlayback) openChannelList()
                         },
                         KeyEvent.KEYCODE_INFO to {
-                            if (!mainContentState.isVodPlayback) mainContentState.isChannelListVisible = true
+                            if (!mainContentState.isVodPlayback) openChannelList()
                         },
                         KeyEvent.KEYCODE_PROG_RED to {
-                            if (!mainContentState.isVodPlayback) mainContentState.isChannelListVisible = true
+                            if (!mainContentState.isVodPlayback) openChannelList()
                         },
                     ),
                 )
@@ -330,9 +339,9 @@ fun LeanbackMainContent(
                             }
                             return@handleLeanbackKeyEvents
                         }
-                        // 面板打开时若仍无直播源，直接重试加载（面板已打开时状态不变不会再次触发副作用）
+                        // 直播态确认键不再呼出底部选台面板（与返回键的左侧分组频道列表重复）；
+                        // 频道选择统一走左侧树形分组列表，仅在仍无直播源时重试加载
                         if (iptvGroupList.iptvList.isEmpty()) onRequestIptvSource()
-                        mainContentState.isPanelVisible = true
                     },
                     onLongSelect = {
                         // 点播态：长按确认呼出选集面板
@@ -416,7 +425,6 @@ fun LeanbackMainContent(
             LeanbackVisible({
                 !mainContentState.isTempPanelVisible
                         && !mainContentState.isSettingsVisible
-                        && !mainContentState.isPanelVisible
                         && !mainContentState.isQuickPanelVisible
                         && !mainContentState.isChannelListVisible
                         && !mainContentState.isVodSearchVisible
@@ -436,7 +444,6 @@ fun LeanbackMainContent(
             LeanbackVisible({
                 mainContentState.isTempPanelVisible
                         && !mainContentState.isSettingsVisible
-                        && !mainContentState.isPanelVisible
                         && !mainContentState.isQuickPanelVisible
                         && !mainContentState.isVodSearchVisible
                         && panelChannelNoSelectState.channelNo.isEmpty()
@@ -450,63 +457,6 @@ fun LeanbackMainContent(
                 )
             }
 
-            LeanbackVisible({ !settingsViewModel.uiUseClassicPanelScreen && mainContentState.isPanelVisible }) {
-                LeanbackPanelScreen(
-                    iptvGroupListProvider = { iptvGroupList },
-                    epgListProvider = { epgList },
-                    currentIptvProvider = { mainContentState.currentIptv },
-                    currentIptvUrlIdxProvider = { mainContentState.currentIptvUrlIdx },
-                    videoPlayerMetadataProvider = { videoPlayerState.metadata },
-                    showProgrammeProgressProvider = { settingsViewModel.uiShowEpgProgrammeProgress },
-                    onIptvSelected = { mainContentState.changeCurrentIptv(it) },
-                    onIptvFavoriteToggle = {
-                        if (!settingsViewModel.iptvChannelFavoriteEnable) return@LeanbackPanelScreen
-
-                        if (settingsViewModel.iptvChannelFavoriteList.contains(it.channelName)) {
-                            settingsViewModel.iptvChannelFavoriteList -= it.channelName
-                            LeanbackToastState.I.showToast("取消收藏: ${it.channelName}")
-                        } else {
-                            settingsViewModel.iptvChannelFavoriteList += it.channelName
-                            LeanbackToastState.I.showToast("已收藏: ${it.channelName}")
-                        }
-                    },
-                    iptvFavoriteListProvider = { settingsViewModel.iptvChannelFavoriteList.toImmutableList() },
-                    iptvFavoriteListVisibleProvider = { settingsViewModel.iptvChannelFavoriteListVisible },
-                    onIptvFavoriteListVisibleChange = {
-                        settingsViewModel.iptvChannelFavoriteListVisible = it
-                    },
-                    onClose = { mainContentState.isPanelVisible = false },
-                )
-            }
-
-            LeanbackVisible({ settingsViewModel.uiUseClassicPanelScreen && mainContentState.isPanelVisible }) {
-                LeanbackClassicPanelScreen(
-                    iptvGroupListProvider = { iptvGroupList },
-                    epgListProvider = { epgList },
-                    currentIptvProvider = { mainContentState.currentIptv },
-                    showProgrammeProgressProvider = { settingsViewModel.uiShowEpgProgrammeProgress },
-                    onIptvSelected = { mainContentState.changeCurrentIptv(it) },
-                    onIptvFavoriteToggle = {
-                        if (!settingsViewModel.iptvChannelFavoriteEnable) return@LeanbackClassicPanelScreen
-
-                        if (settingsViewModel.iptvChannelFavoriteList.contains(it.channelName)) {
-                            settingsViewModel.iptvChannelFavoriteList -= it.channelName
-                            LeanbackToastState.I.showToast("取消收藏: ${it.channelName}")
-                        } else {
-                            settingsViewModel.iptvChannelFavoriteList += it.channelName
-                            LeanbackToastState.I.showToast("已收藏: ${it.channelName}")
-                        }
-                    },
-                    iptvFavoriteListProvider = { settingsViewModel.iptvChannelFavoriteList.toImmutableList() },
-                    iptvFavoriteListVisibleProvider = { settingsViewModel.iptvChannelFavoriteListVisible },
-                    onIptvFavoriteListVisibleChange = {
-                        settingsViewModel.iptvChannelFavoriteListVisible = it
-                    },
-                    onClose = { mainContentState.isPanelVisible = false },
-                    iptvFavoriteEnableProvider = { settingsViewModel.iptvChannelFavoriteEnable }
-                )
-            }
-
             // 全部频道列表（屏幕左侧）：复用经典面板的频道列，确认切台，返回关闭
             LeanbackVisible({ mainContentState.isChannelListVisible }) {
                 LeanbackPanelChannelListScreen(
@@ -514,6 +464,10 @@ fun LeanbackMainContent(
                     epgListProvider = { epgList },
                     currentIptvProvider = { mainContentState.currentIptv },
                     showProgrammeProgressProvider = { settingsViewModel.uiShowEpgProgrammeProgress },
+                    expandedGroupIdxProvider = { mainContentState.channelListExpandedGroupIdx },
+                    onExpandedGroupIdxChange = { mainContentState.channelListExpandedGroupIdx = it },
+                    focusedRowKeyProvider = { mainContentState.channelListFocusedRowKey },
+                    onFocusedRowKeyChange = { mainContentState.channelListFocusedRowKey = it },
                     onIptvSelected = {
                         mainContentState.isChannelListVisible = false
                         mainContentState.changeCurrentIptv(it)
@@ -680,8 +634,7 @@ fun LeanbackMainContent(
 
         // 启动阶段零网络：版本检查不在启动时执行，等用户进入选台/快捷面板/设置后再静默检查
         LeanbackUpdateScreen(
-            checkUpdateTrigger = mainContentState.isPanelVisible
-                    || mainContentState.isQuickPanelVisible
+            checkUpdateTrigger = mainContentState.isQuickPanelVisible
                     || mainContentState.isSettingsVisible
         )
 

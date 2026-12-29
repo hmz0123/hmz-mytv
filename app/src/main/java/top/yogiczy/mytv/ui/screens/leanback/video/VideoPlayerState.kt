@@ -53,6 +53,14 @@ class LeanbackVideoPlayerState(
         isPlaying = false
     }
 
+    /**
+     * 展示持续可见的播放失败提示（不触发 onError 回调，避免重新进入故障切换链路）
+     * 用于音视频双轨缺失且频道无其它可用线路时，明确中止单轨播放并告知用户换台
+     */
+    fun showPlaybackError(message: String) {
+        error = message
+    }
+
     /** 播放/暂停切换（点播确认键） */
     fun togglePlay() {
         if (isPlaying) pause() else play()
@@ -87,6 +95,7 @@ class LeanbackVideoPlayerState(
     private val onCutoffListeners = mutableListOf<() -> Unit>()
     private val onProgressListeners = mutableListOf<(positionMs: Long, durationMs: Long) -> Unit>()
     private val onNoVideoFrameListeners = mutableListOf<() -> Unit>()
+    private val onNoAudioFrameListeners = mutableListOf<() -> Unit>()
 
     /** 「解码能力不足」（4K 落到软解）回调：交给上层直接换线 */
     private val onDecoderUnsupportedListeners = mutableListOf<(reason: String) -> Unit>()
@@ -110,6 +119,11 @@ class LeanbackVideoPlayerState(
     /** 「有声无画」回调：交给上层决定重建播放器还是切换线路 */
     fun onNoVideoFrame(listener: () -> Unit) {
         onNoVideoFrameListeners.add(listener)
+    }
+
+    /** 「有画无声」回调：交给上层自动切换其它音视频双全的线路 */
+    fun onNoAudioFrame(listener: () -> Unit) {
+        onNoAudioFrameListeners.add(listener)
     }
 
     /** 「解码能力不足」（4K 落到软解）回调：交给上层直接换线，不做软解兜底 */
@@ -144,6 +158,7 @@ class LeanbackVideoPlayerState(
             onProgressListeners.forEach { it.invoke(positionMs, durationMs) }
         }
         instance.onNoVideoFrame { onNoVideoFrameListeners.forEach { it.invoke() } }
+        instance.onNoAudioFrame { onNoAudioFrameListeners.forEach { it.invoke() } }
         instance.onDecoderUnsupported { reason ->
             onDecoderUnsupportedListeners.forEach { it.invoke(reason) }
         }
@@ -155,6 +170,7 @@ class LeanbackVideoPlayerState(
         onCutoffListeners.clear()
         onProgressListeners.clear()
         onNoVideoFrameListeners.clear()
+        onNoAudioFrameListeners.clear()
         onDecoderUnsupportedListeners.clear()
         instance.release()
     }

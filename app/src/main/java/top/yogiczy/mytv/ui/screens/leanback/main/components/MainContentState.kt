@@ -17,6 +17,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import top.yogiczy.mytv.data.entities.Iptv
 import top.yogiczy.mytv.data.entities.IptvGroupList
+import top.yogiczy.mytv.data.entities.IptvGroupList.Companion.iptvGroupIdx
 import top.yogiczy.mytv.data.entities.IptvGroupList.Companion.iptvIdx
 import top.yogiczy.mytv.data.entities.IptvGroupList.Companion.iptvList
 import top.yogiczy.mytv.data.entities.VodPlaybackProgress
@@ -71,13 +72,6 @@ class LeanbackMainContentState(
     /** 「有声无画」兜底：是否已经提示过用户（每个故障周期只提示一次，避免刷屏） */
     private var noVideoFrameNoticeShown = false
 
-    private var _isPanelVisible by mutableStateOf(false)
-    var isPanelVisible
-        get() = _isPanelVisible
-        set(value) {
-            _isPanelVisible = value
-        }
-
     private var _isSettingsVisible by mutableStateOf(false)
     var isSettingsVisible
         get() = _isSettingsVisible
@@ -105,7 +99,35 @@ class LeanbackMainContentState(
         get() = _isChannelListVisible
         set(value) {
             _isChannelListVisible = value
+            // 关闭列表时同步清除分组展开态，下次呼出回到分组级
+            if (!value) channelListExpandedGroupIdx = null
         }
+
+    /** 全部频道列表中当前展开的分组下标；null 表示处于分组级（未展开） */
+    var channelListExpandedGroupIdx by mutableStateOf<Int?>(null)
+
+    /**
+     * 全部频道列表当前焦点行 key（"g_分组下标" / "c_分组下标_频道下标"）
+     * 与列表高亮共用同一个真源，保证返回落位与上下键移动时高亮始终跟随焦点
+     */
+    var channelListFocusedRowKey by mutableStateOf<String?>(null)
+
+    /** 当前播放频道所属分组下标（无匹配时回落到首个分组） */
+    fun currentIptvGroupIdx(): Int = maxOf(0, iptvGroupList.iptvGroupIdx(_currentIptv))
+
+    /** 分组级行 key */
+    fun channelListGroupRowKey(groupIdx: Int): String = "g_$groupIdx"
+
+    /**
+     * 指定分组内「正在播放频道」的行 key（无匹配时取该组首个频道）
+     * 用于直播态首次返回直接定位到当前频道的频道行
+     */
+    fun channelListPlayingChannelRowKey(groupIdx: Int = currentIptvGroupIdx()): String? {
+        val channels = iptvGroupList.getOrNull(groupIdx)?.iptvList ?: return null
+        if (channels.isEmpty()) return null
+        val idx = channels.indexOfFirst { it == _currentIptv }.takeIf { it >= 0 } ?: 0
+        return "c_${groupIdx}_$idx"
+    }
 
     private var _isVodSearchVisible by mutableStateOf(false)
     var isVodSearchVisible
@@ -256,10 +278,24 @@ class LeanbackMainContentState(
             handleVodProgress(positionMs, durationMs)
         }
 
-        // 「有声无画」兜底：只在直播态生效（点播里音轨/画面异常由用户自己换线路）
+        // 音视频双轨门禁：直播与点播都要求画面与声音同时存在，缺画面即重建/换线
         videoPlayerState.onNoVideoFrame {
-            if (_isVodPlayback) return@onNoVideoFrame
+            if (_isVodPlayback) {
+                handleVodLineFault(reason = "该线路无画面（有声无画）")
+                return@onNoVideoFrame
+            }
             handleNoVideoFrame()
+        }
+
+        // 「有画无声」：画面正常但缺音轨，直播扣分换线、点播自动换下一线路
+        videoPlayerState.onNoAudioFrame {
+            if (_isVodPlayback) {
+                handleVodLineFault(reason = "该线路无声音（有画无声）")
+                return@onNoAudioFrame
+            }
+            LeanbackToastState.I.showToast("当前线路无声音，正在自动切换线路")
+            log.w("检测到有画无声，扣分并切换线路：$currentIptv")
+            handlePlaybackFault(reason = "无声音")
         }
 
         // 4K 内容硬解失败后落到软解：本机软解上限约 2K，降软解只会更糟，
@@ -301,13 +337,15 @@ class LeanbackMainContentState(
     }
 
     /**
-     * 「有声无画」兜底（仅直播）
+     * 「有声无画」兜底（直播；点播直接走 [handleVodLineFault] 换线）
      *
-     * 触发条件：播放器已就绪、音频解码正常，但起播 8 秒内没有任何视频帧渲染回调。
-     * 常见于两种情况：
-     * 1. 4K/HDR 直播流超出本机解码能力，硬解初始化失败被 enableDecoderFallback 静默跳过，
+     * 触发条件：播放器已就绪、音频解码正常，但起播 8 秒内没有任何视频帧渲染回调
+     * （含线路本身没有视频轨的纯音频流，如江苏卫视异常线路）。
+     * 常见于三种情况：
+     * 1. 线路无视频轨/纯音频流，或中途视频轨从 PMT 消失（TS/PES 损坏）；
+     * 2. 4K/HDR 直播流超出本机解码能力，硬解初始化失败被 enableDecoderFallback 静默跳过，
      *    只剩音频轨在播，Surface 保持上一帧或黑屏；
-     * 2. 连续快速换台时同一个 player 实例复用，video renderer 被禁用后不会自己恢复。
+     * 3. 连续快速换台时同一个 player 实例复用，video renderer 被禁用后不会自己恢复。
      *
      * 处理顺序（每个故障周期最多各一次）：
      * 1. 先重建播放器实例（重新选轨 + 重新初始化解码器）；
@@ -327,10 +365,32 @@ class LeanbackMainContentState(
             return
         }
 
-        if (noVideoFrameNoticeShown) return
+        if (noVideoFrameNoticeShown) {
+            // 重建 + 自动换线后仍无画面（如频道仅有一条纯音频线路）：停止单轨播放并持续提示
+            stopAndNotifyAvIncomplete(reason = "无画面")
+            return
+        }
         noVideoFrameNoticeShown = true
         LeanbackToastState.I.showToast("该线路无画面，正在自动切换线路")
         handlePlaybackFault(reason = "无画面")
+    }
+
+    /**
+     * 音视频双轨缺失且频道没有其它可用线路时的终态处理
+     *
+     * 不再静默重连同一条纯音频/无声音线路（否则会一直有声无画、且提示只弹两次后消失），
+     * 而是暂停播放、展示持续可见的播放失败提示并弹 Toast，把换台选择权交还用户。
+     */
+    private fun stopAndNotifyAvIncomplete(reason: String) {
+        val message = if (reason == "无声音") {
+            "当前线路无声音且没有其它可用线路，请换台或按返回选台"
+        } else {
+            "当前线路无画面（纯音频）且没有其它可用线路，请换台或按返回选台"
+        }
+        videoPlayerState.showPlaybackError(message)
+        videoPlayerState.pause()
+        LeanbackToastState.I.showToast(message)
+        log.w("$reason，频道无其它可用线路，已停止播放并持续提示用户")
     }
 
     /** 手动换台/手动切线路时重置自动切源节流与重连计数 */
@@ -380,6 +440,11 @@ class LeanbackMainContentState(
             }
 
         if (bestUrlIdx == null) {
+            // 音视频双轨缺失时重连同一条线路不可能恢复，直接结束单轨播放并持续提示
+            if (reason == "无画面" || reason == "无声音") {
+                stopAndNotifyAvIncomplete(reason)
+                return
+            }
             if (reconnectWithoutBetterCount >= Constants.LIVE_RECONNECT_MAX_WITHOUT_BETTER) {
                 log.w("$reason，线路均不可用，已停止自动切换与重连")
                 LeanbackToastState.I.showToast("线路均不可用，请手动选择线路")
@@ -481,7 +546,6 @@ class LeanbackMainContentState(
         // 离开点播/换台时一并关掉网盘说明面板，避免它继续压在新界面上
         _vodPanBlockedRequest = null
 
-        _isPanelVisible = false
 
         if (iptv == _currentIptv && urlIdx == null) return
 
@@ -579,7 +643,6 @@ class LeanbackMainContentState(
         lastVodFaultUrl = null
         lastVodFaultAt = 0L
         _isVodPanelVisible = false
-        _isPanelVisible = false
         _isQuickPanelVisible = false
         _isTempPanelVisible = false
         probeJob?.cancel()

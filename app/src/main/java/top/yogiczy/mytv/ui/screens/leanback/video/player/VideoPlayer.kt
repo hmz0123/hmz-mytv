@@ -75,8 +75,11 @@ abstract class LeanbackVideoPlayer(
     /** 播放进度回调（位置, 时长）：点播断点续播按此持久化进度 */
     private val onProgressListeners = mutableListOf<(positionMs: Long, durationMs: Long) -> Unit>()
 
-    /** 「有声无画」回调：已就绪、音频正常，但长时间没有任何视频帧被渲染 */
+    /** 「有声无画」回调：已就绪、音频正常，但长时间没有任何视频帧被渲染，或线路本身无视频轨 */
     private val onNoVideoFrameListeners = mutableListOf<() -> Unit>()
+
+    /** 「有画无声」回调：已就绪、视频持续渲染，但始终没有音频轨/音频解码器 */
+    private val onNoAudioFrameListeners = mutableListOf<() -> Unit>()
 
     /** 「解码能力不足」回调：4K 内容硬解失败后落到软解，上层应直接换线而不是继续软解 */
     private val onDecoderUnsupportedListeners = mutableListOf<(reason: String) -> Unit>()
@@ -91,6 +94,7 @@ abstract class LeanbackVideoPlayer(
         onCutoffListeners.clear()
         onProgressListeners.clear()
         onNoVideoFrameListeners.clear()
+        onNoAudioFrameListeners.clear()
         onDecoderUnsupportedListeners.clear()
     }
 
@@ -135,9 +139,14 @@ abstract class LeanbackVideoPlayer(
         onProgressListeners.forEach { it(positionMs, durationMs) }
     }
 
-    /** 触发「有声无画」事件（只在没有视频帧渲染时触发，具体兜底策略由上层决定） */
+    /** 触发「有声无画」事件（只在线路缺视频或没有视频帧渲染时触发，具体兜底策略由上层决定） */
     protected fun triggerNoVideoFrame() {
         onNoVideoFrameListeners.forEach { it() }
+    }
+
+    /** 触发「有画无声」事件（画面正常但线路缺音频轨） */
+    protected fun triggerNoAudioFrame() {
+        onNoAudioFrameListeners.forEach { it() }
     }
 
     /**
@@ -209,6 +218,10 @@ abstract class LeanbackVideoPlayer(
 
     fun onNoVideoFrame(listener: () -> Unit) {
         onNoVideoFrameListeners.add(listener)
+    }
+
+    fun onNoAudioFrame(listener: () -> Unit) {
+        onNoAudioFrameListeners.add(listener)
     }
 
     /** 「解码能力不足」回调（4K 落到软解）：由上层决定换到哪条线路 */
