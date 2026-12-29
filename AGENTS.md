@@ -16,7 +16,7 @@
 - **按键语义（与当前实现一致，勿臆造功能）**：
   - 菜单 / 帮助键（`KEYCODE_MENU` / `SETTINGS` / `HELP` / `H`）：全局设置入口；直播面板打开当天节目单 / 关闭面板；点播详情页展示站点诊断；点播播放页呼出选集与倍速面板（0.75x~2.0x）。本项目无「清晰度切换」功能。
   - 长按确认键：直播选台为收藏 / 取消收藏；点播播放页为呼出选集面板。
-  - 返回键：关闭面板 / 退出点播；仅应用根界面有「再按一次退出应用」Toast 二次确认（`LeanbackApp.kt`），全屏播放页无「再按一次退出播放」提示。
+  - 返回键：关闭面板 / 退出点播；直播播放中首次返回呼出频道列表（方便换台，由 `MainContent.kt` 控制），频道列表态再按返回收起列表并退回点播首页海报墙（由 `LeanbackApp.kt` 的 `isLiveVisible = false` 完成），不可一次返回直接离开直播；仅应用根界面（首页）有「再按一次退出应用」Toast 二次确认（`LeanbackApp.kt`），全屏播放页无「再按一次退出播放」提示。
 - **禁止引入触屏专属控件**：TV 端严禁使用依赖手指滑动且未绑定遥控器左右键的 ViewPager；列表统一使用 Compose `LazyVerticalGrid` / `LazyRow` 或 Leanback `VerticalGridView` / `HorizontalGridView`。触摸交互仅限 `MobileActivity` / `PadActivity` 分支。
 
 ## 3. 核心业务模块代码规范
