@@ -42,6 +42,11 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.input.ImeAction
@@ -91,6 +96,17 @@ private fun String.isLatinInput(): Boolean =
 
 /** 纯字母输入且全网无结果时的固定引导文案 */
 private const val LATIN_EMPTY_HINT = "采集站仅支持中文片名搜索，请使用输入法输入中文或点选上方中文联想词"
+
+/** 海报辨识副标题：年份 · 电影 / 全N集 / 更新至N集，避免同名影片看不出形态差异 */
+private fun VodAggregatedItem.identityLabel(): String {
+    val typeLabel = when {
+        episodeHint.isNotBlank() && maxEpisodeCount > 2 -> episodeHint
+        contentType == "电影" -> "电影"
+        contentType == "剧集" -> episodeHint.ifBlank { "剧集" }
+        else -> "类型未知"
+    }
+    return "${year.ifBlank { "年份未知" }} · $typeLabel"
+}
 
 /**
  * 增量合并线路列表（边搜边出时使用）
@@ -171,6 +187,7 @@ fun LeanbackVodSearchScreen(
     val firstLineFocusRequester = remember { FocusRequester() }
     val restorePosterFocusRequester = remember { FocusRequester() }
     val lineViewBackFocusRequester = remember { FocusRequester() }
+    val lineViewTestAllFocusRequester = remember { FocusRequester() }
     // 海报网格状态提到视图切换之外：海报墙 ↔ 线路视图来回切换时滚动位置不丢
     val gridState = rememberTvLazyGridState()
     var focusResultList by remember { mutableStateOf(false) }
@@ -671,6 +688,7 @@ fun LeanbackVodSearchScreen(
                     lineList = lineList,
                     testing = testing,
                     backFocusRequester = lineViewBackFocusRequester,
+                    testAllFocusRequester = lineViewTestAllFocusRequester,
                     firstLineFocusRequester = firstLineFocusRequester,
                     onBack = { backToPosters() },
                     onTestAll = { testAllLines() },
@@ -718,6 +736,8 @@ fun LeanbackVodSearchScreen(
                                             index == 0 -> firstResultFocusRequester
                                             else -> remember { FocusRequester() }
                                         },
+                                        // 「年份 · 电影 / N集」辨识副标题，配合线路数角标
+                                        subtitle = item.identityLabel(),
                                         // 首行按上回到顶部「搜索」按钮，避免焦点被困在海报网格里
                                         onUpFromFirstRow = if (index < POSTER_WALL_COLUMNS) {
                                             { runCatching { searchButtonFocusRequester.requestFocus() } }
@@ -916,12 +936,14 @@ private fun LeanbackVodSearchChipRow(
     }
 }
 
-/** 遥控器可直接点选的词标签 / 操作按钮 */
+/** 遥控器可直接点选的词标签 / 操作按钮；可选的方向键导航用于显式闭合焦点链 */
 @Composable
 private fun LeanbackVodSearchChip(
     text: String,
     modifier: Modifier = Modifier.height(40.dp),
     focusRequester: FocusRequester? = null,
+    onLeftNavigate: (() -> Unit)? = null,
+    onDownNavigate: (() -> Unit)? = null,
     onSelect: () -> Unit = {},
 ) {
     var isFocused by remember { mutableStateOf(false) }
@@ -933,6 +955,25 @@ private fun LeanbackVodSearchChip(
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
             .focusable()
             .onFocusChanged { isFocused = it.isFocused || it.hasFocus }
+            .onPreviewKeyEvent { event ->
+                if (event.type == KeyEventType.KeyUp) {
+                    when {
+                        event.key == Key.DirectionLeft && onLeftNavigate != null -> {
+                            onLeftNavigate()
+                            true
+                        }
+
+                        event.key == Key.DirectionDown && onDownNavigate != null -> {
+                            onDownNavigate()
+                            true
+                        }
+
+                        else -> false
+                    }
+                } else {
+                    false
+                }
+            }
             .then(
                 if (isFocused) {
                     Modifier.border(
@@ -961,6 +1002,7 @@ private fun LeanbackVodSearchLineView(
     lineList: List<VodLineSpeed>,
     testing: Boolean,
     backFocusRequester: FocusRequester,
+    testAllFocusRequester: FocusRequester,
     firstLineFocusRequester: FocusRequester,
     onBack: () -> Unit = {},
     onTestAll: () -> Unit = {},
@@ -978,6 +1020,10 @@ private fun LeanbackVodSearchLineView(
             )
             LeanbackVodSearchChip(
                 text = if (testing) "测速中…" else "全部测速并排序",
+                focusRequester = testAllFocusRequester,
+                // 返回按钮 ↔ 测速按钮 ↔ 线路列表：三向闭环，焦点落点完全可预测
+                onLeftNavigate = { runCatching { backFocusRequester.requestFocus() } },
+                onDownNavigate = { runCatching { firstLineFocusRequester.requestFocus() } },
                 onSelect = onTestAll,
             )
             Text(
@@ -1040,7 +1086,12 @@ private fun LeanbackVodSearchLineView(
                         line = line,
                         isTesting = testing,
                         focusRequester = if (index == 0) firstLineFocusRequester else null,
-                        onLeft = onBack,
+                        // 首条线路按上显式交焦给「全部测速并排序」，左键不再误触退出线路视图
+                        onUpFromFirstRow = if (index == 0) {
+                            { runCatching { testAllFocusRequester.requestFocus() } }
+                        } else {
+                            null
+                        },
                         // 确认键一次即播放：无直链时先补拉分集，仍无地址则明确提示原因
                         onSelect = { onSelectLine(line) },
                     )
@@ -1061,7 +1112,7 @@ private fun LeanbackVodSearchLineItem(
     line: VodLineSpeed,
     isTesting: Boolean,
     focusRequester: FocusRequester? = null,
-    onLeft: () -> Unit = {},
+    onUpFromFirstRow: (() -> Unit)? = null,
     onSelect: () -> Unit = {},
 ) {
     var isFocused by remember { mutableStateOf(false) }
@@ -1077,6 +1128,18 @@ private fun LeanbackVodSearchLineItem(
         modifier = modifier
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
             .onFocusChanged { isFocused = it.isFocused || it.hasFocus }
+            .onPreviewKeyEvent { event ->
+                // 首条线路按上：焦点显式交还测速按钮，避免 tv-foundation 懒列表把焦点困在列表里
+                if (onUpFromFirstRow != null &&
+                    event.type == KeyEventType.KeyUp &&
+                    event.key == Key.DirectionUp
+                ) {
+                    onUpFromFirstRow()
+                    true
+                } else {
+                    false
+                }
+            }
             .then(
                 if (isFocused) {
                     Modifier.border(
@@ -1088,7 +1151,7 @@ private fun LeanbackVodSearchLineItem(
                     Modifier
                 }
             )
-            .handleLeanbackKeyEvents(onSelect = onSelect, onLeft = onLeft),
+            .handleLeanbackKeyEvents(onSelect = onSelect),
         selected = false,
         onClick = { },
         headlineContent = {

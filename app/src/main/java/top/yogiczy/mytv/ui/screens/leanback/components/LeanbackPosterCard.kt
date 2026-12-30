@@ -56,6 +56,8 @@ fun LeanbackPosterCard(
     focusRequester: FocusRequester = remember { FocusRequester() },
     onFocused: () -> Unit = {},
     onUpFromFirstRow: (() -> Unit)? = null,
+    /** 辨识副标题（如「1997 · 电影」）：为空时退回只显示年份 */
+    subtitle: String? = null,
     onSelect: () -> Unit = {},
 ) {
     var isFocused by remember { mutableStateOf(false) }
@@ -124,7 +126,7 @@ fun LeanbackPosterCard(
         )
 
         Text(
-            text = item.year.ifBlank { "年份未知" },
+            text = subtitle?.takeIf { it.isNotBlank() } ?: item.year.ifBlank { "年份未知" },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,

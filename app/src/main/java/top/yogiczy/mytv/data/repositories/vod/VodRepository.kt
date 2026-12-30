@@ -481,9 +481,10 @@ class VodRepository {
     suspend fun getVodPlayLines(
         keyword: String,
         contentType: String? = null,
+        targetYear: String? = null,
     ): List<VodPlayLine> =
         runCatching {
-            getVodPlayLinesFlow(keyword, contentType).lastOrNull().orEmpty()
+            getVodPlayLinesFlow(keyword, contentType, targetYear).lastOrNull().orEmpty()
         }.getOrElse { ex ->
             if (ex is CancellationException) throw ex
             log.e("分集解析失败", ex)
@@ -503,14 +504,16 @@ class VodRepository {
     fun getVodPlayLinesFlow(
         keyword: String,
         contentType: String? = null,
+        targetYear: String? = null,
     ): Flow<List<VodPlayLine>> = channelFlow {
         // 缓存读写、聚合搜索与详情解析全部切到 IO，详情页可在 Main 协程安全 collect
         withContext(Dispatchers.IO) {
         val searchKeyword = keyword.trim()
         if (searchKeyword.isBlank()) return@withContext
 
-        // 缓存键带上内容类型：电影与剧集的排序结果不同，不能互相复用
-        val cacheKey = "${searchKeyword}|${contentType.orEmpty()}"
+        // 缓存键带上内容类型与目标年份：电影/剧集、同名异年的线路顺序不同，不能互相复用
+        val year = VodMerger.cleanYear(targetYear.orEmpty())
+        val cacheKey = "${searchKeyword}|${contentType.orEmpty()}|$year"
 
         // 缓存命中：一次性发完整结果（无需流式，本身就是即时返回）
         playLineCache[cacheKey]?.let { entry ->
@@ -522,16 +525,23 @@ class VodRepository {
         }
 
         // 1. 先聚合搜索定位影片（复用一次性搜索，这一步是定位目标影片的必经之路）
+        // 定位优先级：清洗片名 + 目标年份 > 形态兼容 > 最短片名回退
+        // 豆瓣电影榜带来的 contentType/year 必须在这里生效，否则同名电视剧卡片会被当成目标
         val aggregated = searchVodListAggregated(searchKeyword)
-        val target = aggregated.firstOrNull {
+        val nameMatches = aggregated.filter {
             VodMerger.cleanName(it.name) == VodMerger.cleanName(searchKeyword)
-        } ?: aggregated
-            .filter { VodMerger.isTitleMatch(it.name, searchKeyword) }
-            .minByOrNull { it.name.length }
-            ?: run {
-                send(emptyList())
-                return@withContext
-            }
+        }.ifEmpty {
+            aggregated.filter { VodMerger.isTitleMatch(it.name, searchKeyword) }
+        }
+        val target = nameMatches.firstOrNull {
+            year.isNotEmpty() && VodMerger.cleanYear(it.year) == year
+        } ?: nameMatches.firstOrNull {
+            VodMerger.isFormCompatible(it, contentType)
+        } ?: nameMatches.minByOrNull { it.name.length }
+        ?: run {
+            send(emptyList())
+            return@withContext
+        }
 
         val sourceLines = target.lines.take(Constants.VOD_DETAIL_MAX_LINE)
 
@@ -558,14 +568,16 @@ class VodRepository {
                                     playLine.name,
                                 ).filter { it.isNotBlank() }.joinToString(" · "),
                                 episodes = playLine.episodes,
+                                // 年份来自来源条目本身：目标年份优先排序靠它区分同名异年线路
+                                year = VodMerger.cleanYear(line.year),
                                 pan = line.pan,
                             )
                         )
                     }
 
                 // 每完成一条线路，就把当前累计结果发出去，让详情页「先到先播」
-                // 电影目标下按「正片线路优先」重排：同名电视剧降权但不删除（见 VodMovieLinePriority）
-                send(VodMovieLinePriority.sort(result.toList(), contentType))
+                // 按「目标年份 + 电影正片」重排：同名异年/多集电视剧降权但不删除（见 VodMovieLinePriority）
+                send(VodMovieLinePriority.sort(result.toList(), contentType, year))
             }
         }
 
@@ -573,8 +585,10 @@ class VodRepository {
         // 命中结果写回进程内缓存（与一次性方法共用同一缓存，后续直接复用）
         if (result.isNotEmpty()) {
             if (playLineCache.size >= VOD_PLAY_LINE_CACHE_SIZE) playLineCache.clear()
-            playLineCache[cacheKey] =
-                PlayLineCacheEntry(VodMovieLinePriority.sort(result.toList(), contentType), System.currentTimeMillis())
+            playLineCache[cacheKey] = PlayLineCacheEntry(
+                VodMovieLinePriority.sort(result.toList(), contentType, year),
+                System.currentTimeMillis(),
+            )
         }
         }
     }

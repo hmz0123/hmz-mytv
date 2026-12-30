@@ -81,6 +81,15 @@ data class VodAggregatedItem(
      * 流式回填年份时该 key 不变，界面用它做懒列表 key 避免焦点跳动
      */
     val mergeKey: String = "",
+
+    /** 内容类型提示（"电影" / "剧集" / ""）：由组内形态信号推断，用于详情页定位与海报辨识 */
+    val contentType: String = "",
+
+    /** 组内已知最大集数（0 表示无集数信号） */
+    val maxEpisodeCount: Int = 0,
+
+    /** 集数/形态原文提示（如「全50集」「更新至12集」「正片」），供辨识副标题展示 */
+    val episodeHint: String = "",
 ) {
     /** 线路数量 */
     val lineCount: Int get() = lines.size
@@ -107,6 +116,12 @@ data class VodEpisode(
 data class VodPlayLine(
     val name: String = "",
     val episodes: List<VodEpisode> = emptyList(),
+
+    /**
+     * 来源条目的年份（4 位数字，取不到为空）
+     * 详情页按目标年份优先排序线路时用，避免同名异年剧集线路抢先起播
+     */
+    val year: String = "",
 
     /**
      * 该线路所属站点是否网盘站

@@ -56,6 +56,8 @@ import top.yogiczy.mytv.data.entities.VodPlaybackProgress
 import top.yogiczy.mytv.data.entities.VodPlaybackRequest
 import top.yogiczy.mytv.data.entities.VodPosterItem
 import top.yogiczy.mytv.data.repositories.vod.VodLocalRecordRepository
+import top.yogiczy.mytv.data.repositories.vod.VodMerger
+import top.yogiczy.mytv.data.repositories.vod.VodMovieLinePriority
 import top.yogiczy.mytv.data.repositories.vod.VodRepository
 import top.yogiczy.mytv.data.repositories.vod.VodSiteUnavailableSummary
 import top.yogiczy.mytv.data.utils.Constants
@@ -179,16 +181,29 @@ fun LeanbackVodDetailScreen(
         siteSummary = summary
 
         // 聚合搜索 + 逐线路拉详情都是阻塞式网络 IO，必须离开主线程；
-        // 流式 collect 每个累计快照：首个非空快照到达即结束加载态、解锁选集，后续线路增量追加
+        // 流式 collect 每个累计快照：只有「目标年份 + 正片形态」都匹配的线路出现才锁定默认线路，
+        // 避免同名异年的 50 集电视剧线路先到就被当成默认起播线路（真机《美丽人生》回归）
+        val targetYear = VodMerger.cleanYear(item.year)
+        val movieTarget = VodMovieLinePriority.isMovieTarget(item.contentType)
         var firstArrived = false
         try {
-            vodRepository.getVodPlayLinesFlow(item.name, item.contentType).collect { partial ->
-                if (partial.isNotEmpty()) {
-                    if (!firstArrived) {
+            vodRepository.getVodPlayLinesFlow(
+                keyword = item.name,
+                contentType = item.contentType,
+                targetYear = item.year,
+            ).collect { partial ->
+                if (partial.isNotEmpty() && !firstArrived) {
+                    val preferredIndex = partial.indexOfFirst { line ->
+                        val yearMatched = targetYear.isEmpty() ||
+                                VodMerger.cleanYear(line.year) == targetYear
+                        val formMatched = !movieTarget ||
+                                line.episodes.size <= VodMovieLinePriority.MOVIE_EPISODE_MAX
+                        yearMatched && formMatched
+                    }
+                    if (preferredIndex >= 0) {
                         firstArrived = true
-                        // 第一条线路到达：立即结束加载态，选集可播；焦点落到第一条线路
                         loading = false
-                        lineIndex = 0
+                        lineIndex = preferredIndex
                     }
                 }
                 lineList = partial
@@ -197,6 +212,12 @@ fun LeanbackVodDetailScreen(
             throw ex
         } catch (_: Exception) {
             // 流内部已逐线路兜底，这里只防极端情况
+        }
+
+        // 流式结束仍没有匹配线路：兜底解锁第一条，不能让页面一直停在加载态
+        if (!firstArrived && lineList.isNotEmpty()) {
+            firstArrived = true
+            lineIndex = 0
         }
 
         ticker.cancel()

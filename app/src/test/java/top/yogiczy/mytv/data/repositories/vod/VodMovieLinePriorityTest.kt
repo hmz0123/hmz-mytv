@@ -16,9 +16,10 @@ import top.yogiczy.mytv.data.entities.VodPlayLine
  */
 class VodMovieLinePriorityTest {
 
-    private fun line(name: String, episodeCount: Int) = VodPlayLine(
+    private fun line(name: String, episodeCount: Int, year: String = "") = VodPlayLine(
         name = name,
         episodes = (1..episodeCount).map { VodEpisode(name = "第${it}集", url = "https://x/$name/$it.m3u8") },
+        year = year,
     )
 
     @Test
@@ -35,6 +36,39 @@ class VodMovieLinePriorityTest {
         // 正片线路（≤2 集）整体提前，电视剧降权但仍然保留
         assertEquals(listOf("正片B", "正片D", "电视剧A", "电视剧C"), sorted.map { it.name })
         assertEquals(4, sorted.size)
+    }
+
+    @Test
+    fun `目标年份明确匹配优先于空年与异年`() {
+        val lines = listOf(
+            line("异年剧", 40, "2010"),
+            line("空年正片", 1),
+            line("目标年剧", 30, "1997"),
+            line("目标年正片", 1, "1997"),
+        )
+        val sorted = VodMovieLinePriority.sort(lines, "电影", "1997")
+        // 先按年份权重（1997 > 空年 > 2010），同级再按电影正片优先
+        assertEquals(listOf("目标年正片", "目标年剧", "空年正片", "异年剧"), sorted.map { it.name })
+    }
+
+    @Test
+    fun `目标年份脏格式归一后仍生效`() {
+        val lines = listOf(line("2010剧", 50, "2010"), line("1997正片", 1, "1997"))
+        assertEquals(
+            listOf("1997正片", "2010剧"),
+            VodMovieLinePriority.sort(lines, "电影", "1997-01-01").map { it.name },
+        )
+    }
+
+    @Test
+    fun `剧集目标带年份时按年份权重但不按集数重排`() {
+        val lines = listOf(line("2010剧A", 40, "2010"), line("1997剧B", 2, "1997"))
+        assertEquals(
+            listOf("1997剧B", "2010剧A"),
+            VodMovieLinePriority.sort(lines, "剧集", "1997").map { it.name },
+        )
+        // 没有目标年份时保持原样
+        assertEquals(lines, VodMovieLinePriority.sort(lines, "剧集"))
     }
 
     @Test

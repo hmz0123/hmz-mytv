@@ -1,6 +1,7 @@
 package top.yogiczy.mytv.data.repositories.vod
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import top.yogiczy.mytv.data.entities.VodAggregatedItem
@@ -58,7 +59,7 @@ class VodMergerMergeTest {
     }
 
     @Test
-    fun `空年份先到后出现两个不同年份时仍隔离年份`() {
+    fun `空年份先到后出现两个不同年份时年份与空年份条目三方隔离`() {
         val merged = VodMerger.merge(
             listOf(
                 item("同名", api = "a"),
@@ -66,10 +67,10 @@ class VodMergerMergeTest {
                 item("同名", "2016", api = "c"),
             )
         )
-        assertEquals(2, merged.size)
-        assertEquals("同名|", merged[0].stableKey)
-        assertEquals("2024", merged[0].year)
-        assertEquals("2016", merged[1].year)
+        // 同身份存在两个明确年份组时，空年份条目不能猜着回填，独立成卡
+        assertEquals(3, merged.size)
+        assertEquals(setOf("", "2024", "2016"), merged.map { it.year }.toSet())
+        assertEquals(1, merged.count { it.stableKey == "同名||pending" })
     }
 
     @Test
@@ -109,6 +110,75 @@ class VodMergerMergeTest {
         assertEquals("很长很长的简介内容用于验证主条目优选", merged[0].description)
         assertEquals("全30集", merged[0].remarks)
         assertEquals(2, merged[0].lineCount)
+    }
+
+    @Test
+    fun `形态一致时空年份仍回填唯一明确年份组且稳定 key 不变`() {
+        val merged = VodMerger.merge(
+            listOf(
+                item("美丽人生", api = "a"),
+                item("美丽人生", "1997", api = "b", remarks = "正片"),
+            )
+        )
+        assertEquals(1, merged.size)
+        assertEquals("美丽人生|", merged[0].stableKey)
+        assertEquals("1997", merged[0].year)
+        assertEquals(2, merged[0].lineCount)
+        assertEquals("电影", merged[0].contentType)
+    }
+
+    @Test
+    fun `空年份带多集信号与电影组互斥`() {
+        val merged = VodMerger.merge(
+            listOf(
+                item("美丽人生", "1997", api = "a", remarks = "正片"),
+                item("美丽人生", api = "b", remarks = "更新至50集"),
+            )
+        )
+        assertEquals(2, merged.size)
+        assertEquals("电影", merged[0].contentType)
+        assertEquals("剧集", merged[1].contentType)
+        assertEquals("", merged[1].year)
+    }
+
+    @Test
+    fun `空年份带电影信号与剧集组互斥`() {
+        val merged = VodMerger.merge(
+            listOf(
+                item("美丽人生", "2010", api = "a", remarks = "全50集"),
+                item("美丽人生", api = "b", remarks = "正片"),
+            )
+        )
+        assertEquals(2, merged.size)
+        assertEquals("剧集", merged[0].contentType)
+        assertEquals("电影", merged[1].contentType)
+    }
+
+    @Test
+    fun `锚点年份一致的条目优先作主条目`() {
+        val merged = VodMerger.merge(
+            listOf(
+                item("美丽人生", "1997", api = "a"),
+                item("美丽人生", api = "b", poster = "https://p/hd.jpg",
+                    description = "很长很长的简介内容用于抢占主条目", remarks = "正片"),
+            )
+        )
+        assertEquals(1, merged.size)
+        assertEquals("1997", merged[0].year)
+        // 展示字段整体取自同一个主条目：不能被空年份条目的高清海报抢走
+        assertEquals("", merged[0].poster)
+    }
+
+    @Test
+    fun `内容类型与集数提示外显并可用于形态筛选`() {
+        val merged = VodMerger.merge(
+            listOf(item("美丽人生", "2010", api = "a", remarks = "全50集"))
+        )
+        assertEquals("剧集", merged[0].contentType)
+        assertEquals(50, merged[0].maxEpisodeCount)
+        assertEquals("全50集", merged[0].episodeHint)
+        assertTrue(VodMerger.isFormCompatible(merged[0], "剧集"))
+        assertFalse(VodMerger.isFormCompatible(merged[0], "电影"))
     }
 
     @Test

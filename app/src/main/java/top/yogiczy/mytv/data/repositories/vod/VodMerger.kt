@@ -174,10 +174,17 @@ object VodMerger {
     }
 
     /** 作品形态：只有明确的电影/多集剧信号才参与冲突判定 */
-    private enum class VodForm { UNKNOWN, MOVIE, SERIES }
+    enum class VodForm { UNKNOWN, MOVIE, SERIES }
 
-    private fun formOf(item: VodItem): VodForm = when {
-        seriesSignalRegex.containsMatchIn(item.remarks) -> VodForm.SERIES
+    /** 集数提示：从 remarks 提取「全50集 / 共30集 / 更新至12集 / 第12集」 */
+    private val episodeCountRegex = Regex("(?:全|共|更新至|第)?(\\d+)[集期]")
+
+    private fun episodeCountOf(remarks: String): Int =
+        episodeCountRegex.findAll(remarks).mapNotNull { it.groupValues[1].toIntOrNull() }.maxOrNull() ?: 0
+
+    /** 形态信号：集数/连载信息优先，其次单集/电影介质信息 */
+    fun formOf(item: VodItem): VodForm = when {
+        seriesSignalRegex.containsMatchIn(item.remarks) || episodeCountOf(item.remarks) > 2 -> VodForm.SERIES
         movieSignalRegex.containsMatchIn(item.remarks) -> VodForm.MOVIE
         else -> VodForm.UNKNOWN
     }
@@ -186,20 +193,31 @@ object VodMerger {
     private fun isFormConflict(a: VodForm, b: VodForm): Boolean =
         a != VodForm.UNKNOWN && b != VodForm.UNKNOWN && a != b
 
+    /** 详情页按内容类型筛选候选卡片：电影目标排除剧集卡，剧集目标排除电影卡 */
+    fun isFormCompatible(item: VodAggregatedItem, contentType: String?): Boolean =
+        when (contentType?.trim()) {
+            "电影" -> item.contentType != "剧集"
+            "剧集" -> item.contentType != "电影"
+            else -> true
+        }
+
     /** 归并组：key 一旦创建就不再变化，保证流式回填时卡片焦点稳定 */
     private class MergeGroup(
         val key: String,
+        val groupYear: String,
         var form: VodForm,
         val items: MutableList<VodItem> = mutableListOf(),
     )
 
     /**
-     * 单条展示质量分：明确年份、非占位高清海报、简介长度、remarks 完整度
+     * 单条展示质量分：明确年份、与锚点年份一致、非占位高清海报、简介长度、remarks 完整度
      * 同分时 maxByOrNull 保留先到的条目，保证每次快照结果一致
      */
-    private fun qualityOf(item: VodItem): Int {
+    private fun qualityOf(item: VodItem, groupYear: String): Int {
         var score = 0
         if (cleanYear(item.year).isNotEmpty()) score += 40
+        // 与分组锚点年份一致才当主条目，避免同名异年串片抢占海报/年份展示
+        if (groupYear.isNotEmpty() && cleanYear(item.year) == groupYear) score += 25
         if (item.poster.isNotBlank() && !lowQualityPosterRegex.containsMatchIn(item.poster)) score += 30
         score += minOf(item.description.trim().length / 10, 10)
         if (item.remarks.isNotBlank()) score += 5
@@ -210,21 +228,39 @@ object VodMerger {
      * 归并点播条目（两阶段，输入顺序即卡片顺序）
      *
      * 阶段一：按身份取「首条出现年份」作为锚点，锚点年份组用稳定 key `身份|锚点年份`；
-     * 阶段二：空年份条目回填到该组（不新建卡片、不改 key），年份与锚点不同或形态冲突时另起一组。
-     * 这样「空年份先到、明确年份后到」也能原地补上年份而不需要重建卡片。
+     * 阶段二：空年份条目仅在「同身份唯一明确年份组 + 形态信号不冲突」时回填主组（不新建卡片、不改 key），
+     * 否则独立成 `身份||pending` 卡片；年份与锚点不同或形态冲突时另起一组。
+     * 这样既能让「空年份先到、明确年份后到」原地补上年份，又不会让无关短片/剧集混入同一张海报。
      */
     fun merge(itemList: List<VodItem>): List<VodAggregatedItem> {
         // 身份 → 首条出现的年份（决定该身份主组的稳定 key，后续快照不会变）
         // 首条为空年份时，再用第一条明确年份做分组依据，保证不同年份仍被隔离
         val anchorMap = LinkedHashMap<String, String>()
         val firstExplicitYearMap = HashMap<String, String>()
+        val explicitYearSetMap = HashMap<String, MutableSet<String>>()
         itemList.forEach { item ->
             val identity = cleanName(item.name)
             if (identity.isBlank()) return@forEach
             if (!anchorMap.containsKey(identity)) anchorMap[identity] = cleanYear(item.year)
             val year = cleanYear(item.year)
-            if (year.isNotEmpty() && !firstExplicitYearMap.containsKey(identity)) {
-                firstExplicitYearMap[identity] = year
+            if (year.isNotEmpty()) {
+                if (!firstExplicitYearMap.containsKey(identity)) firstExplicitYearMap[identity] = year
+                explicitYearSetMap.getOrPut(identity) { mutableSetOf() }.add(year)
+            }
+        }
+
+        // 主组（唯一明确年份组）的形态信号：空年份条目回填时据此做电影/剧集互斥
+        val primaryFormMap = HashMap<String, VodForm>()
+        itemList.forEach { item ->
+            val identity = cleanName(item.name)
+            val year = cleanYear(item.year)
+            if (identity.isBlank() || year.isEmpty()) return@forEach
+            val groupYear = anchorMap[identity].orEmpty().ifEmpty {
+                firstExplicitYearMap[identity].orEmpty()
+            }
+            if (year == groupYear && !primaryFormMap.containsKey(identity)) {
+                val form = formOf(item)
+                if (form != VodForm.UNKNOWN) primaryFormMap[identity] = form
             }
         }
 
@@ -237,14 +273,19 @@ object VodMerger {
             val anchor = anchorMap[identity].orEmpty()
             val year = cleanYear(item.year)
             val groupYear = anchor.ifEmpty { firstExplicitYearMap[identity].orEmpty() }
-            // 明确年份与该身份主组年份不同 → 独立卡片（年份冲突禁止合并）；空年份 → 回填主组
-            val bucketKey = if (year.isNotEmpty() && groupYear.isNotEmpty() && year != groupYear) {
-                "$identity|$year"
-            } else {
-                "$identity|$anchor"
-            }
-
             val form = formOf(item)
+            // 空年份回填闸门：仅同身份存在唯一明确年份组且形态信号不冲突时才允许回填
+            val uniqueExplicitYear = explicitYearSetMap[identity]?.size == 1
+            val canBackfill = year.isEmpty() && groupYear.isNotEmpty() && uniqueExplicitYear &&
+                    !isFormConflict(primaryFormMap[identity] ?: VodForm.UNKNOWN, form)
+            val pendingKey = "$identity||pending"
+            val bucketKey = when {
+                year.isNotEmpty() && groupYear.isNotEmpty() && year != groupYear -> "$identity|$year"
+                year.isEmpty() && !canBackfill && groupYear.isNotEmpty() -> pendingKey
+                else -> "$identity|$anchor"
+            }
+            val keyGroupYear = if (bucketKey == pendingKey) "" else groupYear
+
             val groupList = buckets.getOrPut(bucketKey) { mutableListOf() }
             val group = groupList.firstOrNull { !isFormConflict(it.form, form) }
             if (group != null) {
@@ -253,7 +294,7 @@ object VodMerger {
             } else {
                 // 形态冲突时给后到的一组加后缀，先到的组保持原 key
                 val key = if (groupList.isEmpty()) bucketKey else "$bucketKey|${form.name.lowercase()}"
-                groupList.add(MergeGroup(key, form, mutableListOf(item)))
+                groupList.add(MergeGroup(key, keyGroupYear, form, mutableListOf(item)))
             }
         }
 
@@ -261,7 +302,19 @@ object VodMerger {
             // 同一接口的同一条目只保留一次；spider 站点共用包地址，接口名也要参与去重
             val lines = group.items.distinctBy { "${it.apiUrl}|${it.apiName}|${it.vodId}|${it.playUrl}" }
             // 展示字段整体取自质量最高的主条目，避免「A 年份 + B 海报 + C 简介」拼装错位
-            val main = group.items.maxByOrNull { qualityOf(it) } ?: group.items.first()
+            val main = group.items.maxByOrNull { qualityOf(it, group.groupYear) } ?: group.items.first()
+            val maxEpisodeCount = group.items.maxOfOrNull { episodeCountOf(it.remarks) } ?: 0
+            val forms = group.items.map { formOf(it) }
+            val contentTypeHint = when {
+                forms.any { it == VodForm.SERIES } || maxEpisodeCount > 2 -> "剧集"
+                forms.any { it == VodForm.MOVIE } -> "电影"
+                else -> ""
+            }
+            val episodeHint = group.items.firstNotNullOfOrNull { entry ->
+                episodeCountRegex.find(entry.remarks)?.value?.takeIf { it.isNotBlank() }
+            }.orEmpty().ifBlank {
+                if (group.items.any { movieSignalRegex.containsMatchIn(it.remarks) }) "正片" else ""
+            }
 
             VodAggregatedItem(
                 name = main.name.trim(),
@@ -271,6 +324,9 @@ object VodMerger {
                 description = main.description,
                 lines = lines,
                 mergeKey = group.key,
+                contentType = contentTypeHint,
+                maxEpisodeCount = maxEpisodeCount,
+                episodeHint = episodeHint,
             )
         }
     }
