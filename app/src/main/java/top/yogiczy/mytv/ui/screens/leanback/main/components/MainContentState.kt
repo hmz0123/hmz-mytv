@@ -65,6 +65,29 @@ class LeanbackMainContentState(
      */
     private var liveTerminalStopped = false
 
+    /** 终态低频自检任务：45 秒后重新评估线路池并重试一次；换台 / 退出点播即取消 */
+    private var terminalRetryJob: Job? = null
+
+    /**
+     * 进入终态（线路均不可用 / 音视频双轨缺失 / 切源超限）
+     *
+     * 标记终态并启动一次 45 秒低频自检：期间若后台刷新带来新线路池，会先由热更新拯救；
+     * 自检到点仍停在终态则重新评估线路池重试一次，失败会再次进入终态并重新计时，
+     * 避免「停播后一直躺平」与「无限重试刷提示」两个极端。
+     */
+    private fun enterTerminalState() {
+        liveTerminalStopped = true
+        terminalRetryJob?.cancel()
+        terminalRetryJob = coroutineScope.launch {
+            delay(Constants.LIVE_TERMINAL_RETRY_INTERVAL_MS)
+            if (!liveTerminalStopped || _isVodPlayback) return@launch
+
+            log.i("终态自检：重新评估线路池并重试一次")
+            resetSwitchGuards()
+            changeCurrentIptv(_currentIptv, urlIdx = pickPreferredUrlIdx(_currentIptv), byAuto = true)
+        }
+    }
+
     /** 最近一次已处理的故障（线路地址 + 时间）：onError 与 onCutoff 往往连在一起，用于去重 */
     private var lastFaultUrl: String? = null
     private var lastFaultAt = 0L
@@ -284,7 +307,21 @@ class LeanbackMainContentState(
             // 从记忆中删除不可播放的域名
             SP.updateIptvPlayableHostList { hosts -> hosts - getUrlHost(failedUrl) }
 
-            handlePlaybackFault(reason = "线路异常")
+            // 故障分级：只有「卡顿 / 普通异常」允许静默重连同一地址；
+            // 地址失效与首帧超时重连同一地址无意义，直接换线
+            val errorText = videoPlayerState.error.orEmpty()
+            when {
+                errorText.contains("URL_EXPIRED") -> {
+                    // 401/403/404/410：地址本身不可用，标记 24 小时失效（落 SP）并跳过重连
+                    IptvHealthRepository.markUrlInvalid(failedUrl)
+                    handlePlaybackFault(reason = "线路地址已失效", allowReconnect = false)
+                }
+
+                errorText.contains("FIRST_FRAME_TIMEOUT") ->
+                    handlePlaybackFault(reason = "首帧超时", allowReconnect = false)
+
+                else -> handlePlaybackFault(reason = "线路异常")
+            }
         }
 
         videoPlayerState.onCutoff {
@@ -423,8 +460,8 @@ class LeanbackMainContentState(
         } else {
             "当前线路无画面（纯音频）且没有其它可用线路，请换台或按返回选台"
         }
-        // 进入终态：后台刷新拿到新线路池时可自动拯救
-        liveTerminalStopped = true
+        // 进入终态：后台刷新拿到新线路池时可自动拯救，45 秒后还会做一次低频自检
+        enterTerminalState()
         videoPlayerState.showPlaybackError(message)
         videoPlayerState.pause()
         LeanbackToastState.I.showToast(message)
@@ -473,12 +510,14 @@ class LeanbackMainContentState(
         val bestUrlIdx = _urlOrder.firstOrNull { idx ->
             idx != _currentIptvUrlIdx &&
                     !IptvHealthRepository.isCoolingDown(_currentIptv.urlList[idx]) &&
+                    !IptvHealthRepository.isUrlInvalid(_currentIptv.urlList[idx]) &&
                     IptvHealthRepository.scoreOf(_currentIptv.urlList[idx]) > currentScore
         }
             // 无更高分时先试其它未沉底线路（分数可略低），仍受下方自动切源窗口限流
             ?: _urlOrder.firstOrNull { idx ->
                 idx != _currentIptvUrlIdx &&
                         !IptvHealthRepository.isCoolingDown(_currentIptv.urlList[idx]) &&
+                        !IptvHealthRepository.isUrlInvalid(_currentIptv.urlList[idx]) &&
                         !IptvHealthRepository.isSunk(_currentIptv.urlList[idx])
             }
 
@@ -491,13 +530,13 @@ class LeanbackMainContentState(
             // 同一地址重连无意义的故障（如直播流已 ENDED、防盗链过期）：不再浪费一次首帧超时
             if (!allowReconnect) {
                 log.w("$reason，无可用线路且不允许重连同一地址，已停止自动切换")
-                liveTerminalStopped = true
+                enterTerminalState()
                 LeanbackToastState.I.showToast("线路均不可用，请手动选择线路")
                 return
             }
             if (reconnectWithoutBetterCount >= Constants.LIVE_RECONNECT_MAX_WITHOUT_BETTER) {
                 log.w("$reason，线路均不可用，已停止自动切换与重连")
-                liveTerminalStopped = true
+                enterTerminalState()
                 LeanbackToastState.I.showToast("线路均不可用，请手动选择线路")
                 return
             }
@@ -523,7 +562,7 @@ class LeanbackMainContentState(
         }
         if (autoSwitchCount >= maxPerWindow) {
             log.w("$reason，自动切源已达上限（$maxPerWindow 次/分钟），停止自动切换")
-            liveTerminalStopped = true
+            enterTerminalState()
             LeanbackToastState.I.showToast("线路均不可用，请手动选择线路")
             return
         }
@@ -637,17 +676,23 @@ class LeanbackMainContentState(
             ?.takeIf { idx ->
                 idx >= 0 &&
                         !IptvHealthRepository.isCoolingDown(urlList[idx]) &&
+                        !IptvHealthRepository.isUrlInvalid(urlList[idx]) &&
                         !IptvHealthRepository.isSunk(urlList[idx])
             } ?: -1
         val rememberedIdx = urlList.indexOfFirst {
-            !IptvHealthRepository.isCoolingDown(it) && SP.iptvPlayableHostList.contains(getUrlHost(it))
+            !IptvHealthRepository.isCoolingDown(it) &&
+                    !IptvHealthRepository.isUrlInvalid(it) &&
+                    SP.iptvPlayableHostList.contains(getUrlHost(it))
         }
         val orderedIndices = IptvHealthRepository.orderUrlIndices(urlList)
 
         return when {
             lastGoodIdx >= 0 -> lastGoodIdx
             rememberedIdx >= 0 -> rememberedIdx
-            else -> orderedIndices.firstOrNull { !IptvHealthRepository.isCoolingDown(urlList[it]) }
+            else -> orderedIndices.firstOrNull {
+                !IptvHealthRepository.isCoolingDown(urlList[it]) &&
+                        !IptvHealthRepository.isUrlInvalid(urlList[it])
+            }
                 ?: orderedIndices.firstOrNull()
                 ?: 0
         }
@@ -685,6 +730,9 @@ class LeanbackMainContentState(
         // 离开点播/换台时一并关掉网盘说明面板，避免它继续压在新界面上
         _vodPanBlockedRequest = null
 
+        // 换台/切线路即放弃终态低频自检：已经做出新的选择，不该再被 45 秒后的旧自检打断
+        terminalRetryJob?.cancel()
+        terminalRetryJob = null
 
         if (iptv == _currentIptv && urlIdx == null) return
 
@@ -1203,6 +1251,9 @@ class LeanbackMainContentState(
     fun exitVodPlayback(restoreLive: Boolean = true) {
         // 网盘说明面板可能停在「未进入点播态」的状态，退出时一并清掉
         _vodPanBlockedRequest = null
+        // 退出点播即放弃终态低频自检
+        terminalRetryJob?.cancel()
+        terminalRetryJob = null
 
         if (!_isVodPlayback) return
 

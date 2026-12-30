@@ -29,6 +29,15 @@ class IptvRepository : FileCacheRepository("iptv_v2.txt") {
     private val log = Logger.create(javaClass.simpleName)
 
     /**
+     * 按源地址绑定缓存文件：不同订阅源各用各的缓存，切源后不会误读旧源内容
+     * （不再依赖调用方在切源前手动 clearCache）
+     */
+    private fun bindCacheFile(sourceUrl: String) {
+        val hash = sourceUrl.trim().hashCode().toString(16)
+        useCacheFile("iptv_v2_$hash.txt")
+    }
+
+    /**
      * 直播源请求客户端：显式设置连接/读取/整体超时，
      * 避免电视端网络异常时请求长时间挂起（启动阶段尤其敏感）
      */
@@ -124,6 +133,8 @@ class IptvRepository : FileCacheRepository("iptv_v2.txt") {
         forceRefresh: Boolean = false,
     ): IptvGroupList {
         try {
+            bindCacheFile(sourceUrl)
+
             if (!forceRefresh) {
                 val sourceData = getOrRefresh(cacheTime) {
                     fetchSource(sourceUrl)
@@ -164,6 +175,7 @@ class IptvRepository : FileCacheRepository("iptv_v2.txt") {
         simplify: Boolean = false,
     ): IptvGroupList? =
         runCatching {
+            bindCacheFile(sourceUrl)
             val sourceData = getCachedDataOrNull() ?: return@runCatching null
             parseSource(sourceUrl, sourceData, simplify)
         }.onFailure {

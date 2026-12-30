@@ -14,6 +14,7 @@ import top.yogiczy.mytv.data.entities.EpgList
 import top.yogiczy.mytv.data.entities.IptvGroupList
 import top.yogiczy.mytv.data.entities.IptvGroupList.Companion.iptvList
 import top.yogiczy.mytv.data.repositories.epg.EpgRepository
+import top.yogiczy.mytv.data.repositories.iptv.IptvHealthRepository
 import top.yogiczy.mytv.data.repositories.iptv.IptvRepository
 import top.yogiczy.mytv.data.repositories.iptv.IptvSourcePatrol
 import top.yogiczy.mytv.data.utils.Constants
@@ -38,6 +39,12 @@ class LeanbackMainViewModel : ViewModel() {
 
     /** 最近一次「后台强制刷新」时间：60 秒最小间隔，避免频繁换台时反复拉取订阅源 */
     private var lastIptvForceRefreshAt = 0L
+
+    /** 最近一次单源加载的失败是否属于「内容类失败」（源地址本身不可用） */
+    private var lastLoadFailureIsContent = false
+
+    /** 最初主源本次失败是否属于「内容类失败」：只有内容类失败才允许把它移出历史清单 */
+    private var initialSourceContentFailure = false
 
     init {
         // 启动阶段绝不发起网络请求：仅尝试解析本地缓存（纯文件读取，毫秒级），
@@ -114,6 +121,11 @@ class LeanbackMainViewModel : ViewModel() {
                 triedSources.add(currentSource)
                 val groupList = tryLoadSource(currentSource, forceRefresh)
 
+                if (groupList == null && currentSource == initialSource) {
+                    // 记录主源本次失败的类型：网络抖动不剔除，内容类失败才剔除
+                    initialSourceContentFailure = lastLoadFailureIsContent
+                }
+
                 if (groupList != null) {
                     lastIptvLoadFailAt = 0L
                     // 加载成功：铺列表、记录历史、拉节目单，并触发一次主动巡检
@@ -130,6 +142,7 @@ class LeanbackMainViewModel : ViewModel() {
                     SP.updateIptvSourceUrlHistoryList { it + currentSource }
                     loadEpg()
                     triggerPatrol(groupList)
+                    pruneStaleLineRecords(groupList)
                     return@launch
                 }
 
@@ -149,9 +162,12 @@ class LeanbackMainViewModel : ViewModel() {
                             iptvError = "获取远程直播源失败",
                         )
                     }
-                    // 只移除「最初的主源」（灾备切换未持久化，SP.iptvSourceUrl 仍是它）：
+                    // 只在「内容类失败」时才把最初主源移出历史清单：
+                    // 网络类失败（超时 / 5xx / 连接失败）可能只是一次抖动，剔除会让好源永久消失；
                     // 其余历史源只是本次网络不可用、未必真失效，避免整体断网时把历史清单一锅端
-                    SP.updateIptvSourceUrlHistoryList { it - initialSource }
+                    if (initialSourceContentFailure) {
+                        SP.updateIptvSourceUrlHistoryList { it - initialSource }
+                    }
 
                     if (switchedToBuiltin) {
                         loadEpg()
@@ -192,8 +208,39 @@ class LeanbackMainViewModel : ViewModel() {
             }
         }
 
-        result.exceptionOrNull()?.let { log.w("直播源加载失败：$sourceUrl", it) }
+        val ex = result.exceptionOrNull()
+        lastLoadFailureIsContent = ex != null && isContentFailure(ex)
+        ex?.let { log.w("直播源加载失败：$sourceUrl", it) }
         return result.getOrNull()
+    }
+
+    /**
+     * 是否属于「内容类失败」：源地址本身不可用（HTTP 4xx，408/429 除外）
+     * 网络类失败（超时 / 5xx / 连接失败）只是本次抖动，不应把主源从历史清单剔除
+     */
+    private fun isContentFailure(ex: Throwable): Boolean {
+        val message = generateSequence(ex) { it.cause }
+            .mapNotNull { it.message }
+            .joinToString(" ")
+        val code = Regex("获取远程直播源失败: (\\d{3})")
+            .find(message)
+            ?.groupValues
+            ?.get(1)
+            ?.toIntOrNull()
+        return code != null && code in 400..499 && code != 408 && code != 429
+    }
+
+    /**
+     * 订阅源更新后清理过期线路记录
+     * 解除「已不在源里」的地址失效标记并删除它们的健康分，避免旧记录污染新线路池
+     */
+    private fun pruneStaleLineRecords(groupList: IptvGroupList) {
+        viewModelScope.launch {
+            runCatching {
+                val validUrls = groupList.iptvList.flatMap { it.urlList }.toSet()
+                IptvHealthRepository.pruneToUrls(validUrls)
+            }.onFailure { log.e("清理过期线路记录失败", it) }
+        }
     }
 
     /**

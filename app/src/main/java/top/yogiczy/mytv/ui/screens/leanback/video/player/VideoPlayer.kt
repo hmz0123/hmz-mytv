@@ -156,20 +156,27 @@ abstract class LeanbackVideoPlayer(
             triggerError(PlaybackException.LOAD_TIMEOUT)
         }
 
-        // 首帧超时：prepare 后 [Constants.VIDEO_PLAYER_FIRST_FRAME_TIMEOUT] 内仍未出首帧，
-        // 即判定起播失败并交给上层换线（直播切源 / 点播换下一条线路）；
-        // 与 15 秒加载超时互斥，不改动 8 秒「有声无画」看门狗与 4 秒卡顿判定。
+        // 首帧超时：时长由具体播放器按轨道情况给出（无视频轨的纯音频/广播流不启用，交给 8 秒看门狗）
         firstFrameTimeoutJob?.cancel()
-        firstFrameTimeoutJob = coroutineScope.launch {
-            delay(Constants.VIDEO_PLAYER_FIRST_FRAME_TIMEOUT)
+        val firstFrameTimeout = firstFrameTimeoutMs()
+        firstFrameTimeoutJob = if (firstFrameTimeout > 0) coroutineScope.launch {
+            delay(firstFrameTimeout)
             if (isWaitingForFirstFrame()) {
                 triggerError(PlaybackException.FIRST_FRAME_TIMEOUT)
             }
+        } else {
+            null
         }
 
         cutoffTimeoutJob?.cancel()
         cutoffTimeoutJob = null
     }
+
+    /**
+     * 首帧超时时长（毫秒）：由具体播放器按轨道情况给出，返回 <= 0 表示本次起播不启用首帧超时
+     */
+    protected open fun firstFrameTimeoutMs(): Long =
+        Constants.VIDEO_PLAYER_FIRST_FRAME_TIMEOUT_WITH_VIDEO_TRACK
 
     /**
      * 当前是否仍在等待首帧（未就绪）
@@ -296,6 +303,10 @@ abstract class LeanbackVideoPlayer(
             /** 首帧超时：prepare 后迟迟没有出首帧（未就绪），交由上层换线 */
             val FIRST_FRAME_TIMEOUT =
                 PlaybackException("FIRST_FRAME_TIMEOUT", 10004)
+
+            /** 播放地址失效（HTTP 401/403/404/410）：重连同一地址永远无效，上层应标记失效并直接换线 */
+            val URL_EXPIRED =
+                PlaybackException("URL_EXPIRED", 10005)
         }
     }
 

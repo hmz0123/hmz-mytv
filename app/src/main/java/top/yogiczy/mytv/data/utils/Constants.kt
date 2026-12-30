@@ -415,6 +415,20 @@ object Constants {
     const val LIVE_FAILED_COOLDOWN_MS = 1000L * 60 * 10 // 10 分钟
 
     /**
+     * 直播线路「地址失效」时长（毫秒）：播放地址返回 401/403/404/410 时判定失效
+     * 这类失败重连同一地址永远无效，因此失效期远长于普通冷却（24 小时），
+     * 并跳过静默重连；名单落 SP 跨重启生效，订阅源文本更新后自动解除已不在源里的地址。
+     */
+    const val LIVE_URL_INVALID_TTL_MS = 1000L * 60 * 60 * 24
+
+    /**
+     * 直播停在终态（线路均不可用 / 音视频双轨缺失 / 切源超限）后的低频自检间隔（毫秒）
+     * 每 45 秒重新评估一次线路池（含期间热更新到达的新线路）并重试一次；
+     * 用户换台或退出点播即停止，避免无限重试刷提示。
+     */
+    const val LIVE_TERMINAL_RETRY_INTERVAL_MS = 1000L * 45
+
+    /**
      * 没有「更高分线路」时对当前线路的静默重连次数上限，超过即停止重试
      */
     const val LIVE_RECONNECT_MAX_WITHOUT_BETTER = 2
@@ -481,6 +495,13 @@ object Constants {
      * 与 8 秒「有声无画」看门狗、4 秒卡顿判定并存，互不替代（规范禁止放宽看门狗）。
      */
     const val VIDEO_PLAYER_FIRST_FRAME_TIMEOUT = 5500L
+
+    /**
+     * 有视频轨但迟迟未就绪时的首帧超时（毫秒）
+     * 与 8 秒「有声无画」看门狗对齐：视频轨延迟出画是正常现象，不能比看门狗更早换线；
+     * 线路本身没有视频轨（纯音频/广播流）时不触发首帧超时，交给看门狗按「无画面」处理。
+     */
+    const val VIDEO_PLAYER_FIRST_FRAME_TIMEOUT_WITH_VIDEO_TRACK = 8000L
 
     /**
      * 「需要软解优先」的线路地址名单上限（条）

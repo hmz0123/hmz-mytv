@@ -32,6 +32,10 @@ interface IptvHealthDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entity: IptvHealth)
+
+    /** 删除单条记录：订阅源更新后清理已不存在的线路地址（逐条删，避免空集合的 NOT IN 语义问题） */
+    @Query("DELETE FROM iptv_health WHERE url = :url")
+    suspend fun deleteByUrl(url: String)
 }
 
 /**

@@ -66,6 +66,9 @@ object SP {
         /** 直播源可播放host列表 */
         IPTV_PLAYABLE_HOST_LIST,
 
+        /** 直播线路「地址失效」名单（地址 + 失效截止时间戳，换行拼接） */
+        IPTV_INVALID_URL_LINES,
+
         /** 直播源历史列表 */
         IPTV_SOURCE_URL_HISTORY_LIST,
 
@@ -251,6 +254,15 @@ object SP {
             iptvPlayableHostList = transform(iptvPlayableHostList)
         }
     }
+
+    /**
+     * 直播线路「地址失效」名单（`地址\t失效截止时间戳`，换行拼接）
+     * 由 [top.yogiczy.mytv.data.repositories.iptv.IptvHealthRepository] 维护：
+     * 防盗链/下架导致的 401/403/404/410 落这里，24 小时内不参与自动选源，订阅源更新后自动解除。
+     */
+    var iptvInvalidUrlLines: String
+        get() = sp.getString(KEY.IPTV_INVALID_URL_LINES.name, "") ?: ""
+        set(value) = sp.edit().putString(KEY.IPTV_INVALID_URL_LINES.name, value).apply()
 
     /** 直播源历史列表 */
     var iptvSourceUrlHistoryList: Set<String>

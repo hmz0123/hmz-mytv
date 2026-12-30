@@ -85,8 +85,8 @@ abstract class FileCacheRepository(
     }
 
     companion object {
-        /** cacheDir 下按前缀命名的缓存文件（海报、点播源解析结果、按源区分的 EPG 等） */
-        private val CACHE_FILE_PREFIXES = listOf("poster_", "vod_", "epg_")
+        /** cacheDir 下按前缀命名的缓存文件（海报、点播源解析结果、按源区分的 EPG 与直播源缓存等） */
+        private val CACHE_FILE_PREFIXES = listOf("poster_", "vod_", "epg_", "iptv_")
 
         /** cacheDir 下按固定文件名存放的缓存（iptv.txt / epg.json 为旧版本文件名，保留用于清理残留） */
         private val CACHE_FILE_NAMES = listOf(

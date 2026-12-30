@@ -14,6 +14,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DecoderCounters
 import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -395,6 +396,13 @@ class LeanbackMedia3VideoPlayer(
                 return
             }
 
+            // 播放地址失效（防盗链 token 过期 / 源站下架）：重连同一地址永远无效，
+            // 交给上层标记失效（24 小时）并直接换线，不走普通故障的静默重连
+            if (ex.isHttpAddressExpired()) {
+                triggerError(PlaybackException.URL_EXPIRED)
+                return
+            }
+
             // 如果是直播加载位置错误，尝试重新播放
             if (ex.errorCode == Media3PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
                 videoPlayer.seekToDefaultPosition()
@@ -578,11 +586,17 @@ class LeanbackMedia3VideoPlayer(
     /**
      * 是否仍在等待首帧：仍未就绪（BUFFERING / IDLE）且仍打算播放
      *
-     * 供基类首帧超时（[top.yogiczy.mytv.data.utils.Constants.VIDEO_PLAYER_FIRST_FRAME_TIMEOUT]）判定；
+     * 供基类首帧超时（[top.yogiczy.mytv.data.utils.Constants.VIDEO_PLAYER_FIRST_FRAME_TIMEOUT_WITH_VIDEO_TRACK]）判定；
      * 暂停/退到后台时不参与判定，避免误触发换线。
+     *
+     * 线路本身没有视频轨（纯音频/广播流）时返回 false：不触发首帧超时，
+     * 交给 8 秒「有声无画」看门狗按「无画面」处理，避免两套机制重复/过早介入。
      */
-    override fun isWaitingForFirstFrame(): Boolean =
-        videoPlayer.playWhenReady && videoPlayer.playbackState != Player.STATE_READY
+    override fun isWaitingForFirstFrame(): Boolean {
+        if (!videoPlayer.playWhenReady) return false
+        if (videoPlayer.playbackState == Player.STATE_READY) return false
+        return hasVideoTrackNow()
+    }
 
     /**
      * 重建播放器实例并用同一个地址重新起播（「有声无画」兜底）
@@ -692,6 +706,28 @@ private fun Throwable.isSslTrustFailure(): Boolean {
             is javax.net.ssl.SSLPeerUnverifiedException,
             is javax.net.ssl.SSLHandshakeException,
             is java.security.cert.CertificateException -> return true
+        }
+        cause = cause.cause
+        depth++
+    }
+
+    return false
+}
+
+/**
+ * 判断播放异常是否属于「播放地址失效」（沿 cause 链最多查 8 层）
+ *
+ * 只认 401/403/404/410：防盗链 token 过期、源站下架线路；重连同一地址永远无效，
+ * 因此交由上层标记失效并直接换线。408/429 属于临时限流、5xx 属于源站故障，仍按普通故障处理。
+ */
+private fun Throwable.isHttpAddressExpired(): Boolean {
+    var cause: Throwable? = this
+    var depth = 0
+
+    while (cause != null && depth < 8) {
+        if (cause is HttpDataSource.InvalidResponseCodeException) {
+            val code = cause.responseCode
+            return code == 401 || code == 403 || code == 404 || code == 410
         }
         cause = cause.cause
         depth++

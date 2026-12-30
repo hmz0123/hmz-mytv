@@ -38,6 +38,9 @@ object IptvHealthRepository {
     /** 「刚失败」冷却表：冷却期内不参与自动选源、也不接受探活恢复分数 */
     private val failureCooldown = LiveFailureCooldown(Constants.LIVE_FAILED_COOLDOWN_MS)
 
+    /** 「地址失效」名单：401/403/404/410 的线路 24 小时内不参与自动选源，落 SP 跨重启生效 */
+    private val urlInvalidList = LiveUrlInvalidList(Constants.LIVE_URL_INVALID_TTL_MS)
+
     /** 写库串行化，避免同一条线路并发写入乱序 */
     private val writeMutex = Mutex()
 
@@ -70,10 +73,55 @@ object IptvHealthRepository {
     suspend fun preload() = withContext(Dispatchers.IO) {
         runCatching {
             dao?.getAll()?.forEach { scoreCache[it.url] = it.healthScore }
+            urlInvalidList.restore(SP.iptvInvalidUrlLines)
             log.i("直播源健康分加载完成：${scoreCache.size}条")
         }.onFailure {
             log.e("加载直播源健康分失败", it)
         }
+    }
+
+    /**
+     * 标记线路地址失效（播放地址返回 401/403/404/410）
+     * 失效期内不参与自动选源、也不接受探活恢复分数；名单落 SP，重启后仍然生效
+     */
+    fun markUrlInvalid(url: String) {
+        if (url.isBlank()) return
+        urlInvalidList.markInvalid(url)
+        persistInvalidList()
+    }
+
+    /** 线路地址是否仍在失效期（纯内存读取） */
+    fun isUrlInvalid(url: String): Boolean = urlInvalidList.isInvalid(url)
+
+    /**
+     * 订阅源文本更新后清理过期记录
+     *
+     * - 解除「已不在源里」的地址失效标记（源端重新下发新地址时不应被旧标记拖累）；
+     * - 删除「已不在源里」的健康分，避免历史分数污染新线路池的排序。
+     */
+    suspend fun pruneToUrls(validUrls: Set<String>) = withContext(Dispatchers.IO) {
+        runCatching {
+            val prunedInvalid = urlInvalidList.prune(validUrls)
+            if (prunedInvalid > 0) persistInvalidList()
+
+            val staleScores = scoreCache.keys.filter { it !in validUrls }
+            staleScores.forEach { url ->
+                scoreCache.remove(url)
+                dao?.deleteByUrl(url)
+            }
+
+            if (prunedInvalid > 0 || staleScores.isNotEmpty()) {
+                log.i("订阅源更新后清理：解除失效地址 $prunedInvalid 条、删除过期健康分 ${staleScores.size} 条")
+            }
+        }.onFailure {
+            log.e("清理过期线路记录失败", it)
+        }
+    }
+
+    /** 失效名单落 SP（apply 异步写入，不阻塞调用线程） */
+    private fun persistInvalidList() {
+        runCatching { SP.iptvInvalidUrlLines = urlInvalidList.serialize() }
+            .onFailure { log.e("写入地址失效名单失败", it) }
     }
 
     /**
@@ -145,7 +193,10 @@ object IptvHealthRepository {
     suspend fun probe(urlList: List<String>, excludeUrl: String? = null) =
         withContext(Dispatchers.IO) {
             val targets = urlList.filter {
-                it.isNotBlank() && it != excludeUrl && !failureCooldown.isCoolingDown(it)
+                it.isNotBlank() &&
+                        it != excludeUrl &&
+                        !failureCooldown.isCoolingDown(it) &&
+                        !urlInvalidList.isInvalid(it)
             }.distinct()
             if (targets.isEmpty()) return@withContext
 
