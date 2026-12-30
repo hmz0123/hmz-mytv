@@ -173,6 +173,9 @@ object SP {
 
         /** 播放器 画面比例 */
         VIDEO_PLAYER_ASPECT_RATIO,
+
+        /** 播放器 需要软解优先的线路地址列表（按加入顺序，上限由调用方维护） */
+        VIDEO_PLAYER_SOFTWARE_DECODE_URL_LIST,
     }
 
     /** ==================== 应用 ==================== */
@@ -483,6 +486,27 @@ object SP {
             sp.getInt(KEY.VIDEO_PLAYER_ASPECT_RATIO.name, VideoPlayerAspectRatio.ORIGINAL.value)
         )
         set(value) = sp.edit().putInt(KEY.VIDEO_PLAYER_ASPECT_RATIO.name, value.value).apply()
+
+    /**
+     * 播放器 需要软解优先的线路地址列表（按加入顺序保存）
+     *
+     * 触发过「有声无画」的线路要软解优先；这份名单落 SP 后重启仍然生效，
+     * 避免同一条坏线路每次重启都要再走一遍 8 秒看门狗。上限由调用方维护
+     * （[Constants.VIDEO_PLAYER_SOFTWARE_DECODE_URL_MAX]）。
+     *
+     * 用换行拼接而不是 StringSet：StringSet 不保证顺序，无法按「最早加入」淘汰。
+     */
+    var videoPlayerSoftwareDecodeUrlList: List<String>
+        get() = (sp.getString(KEY.VIDEO_PLAYER_SOFTWARE_DECODE_URL_LIST.name, "") ?: "")
+            .split('\n')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        set(value) = sp.edit()
+            .putString(
+                KEY.VIDEO_PLAYER_SOFTWARE_DECODE_URL_LIST.name,
+                value.filter { it.isNotBlank() }.joinToString("\n"),
+            )
+            .apply()
 
     enum class UiTimeShowMode(val value: Int) {
         /** 隐藏 */

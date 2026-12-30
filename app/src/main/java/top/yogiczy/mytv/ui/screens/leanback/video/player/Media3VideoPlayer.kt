@@ -31,6 +31,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import top.yogiczy.mytv.TlsTrustOverride
+import top.yogiczy.mytv.data.utils.Constants
 import top.yogiczy.mytv.ui.utils.SP
 import androidx.media3.common.PlaybackException as Media3PlaybackException
 
@@ -59,8 +60,8 @@ class LeanbackMedia3VideoPlayer(
      */
     private var surfaceViewBound = false
 
-    /** 触发过「有声无画」、需要软解优先的线路地址：按线路记忆，避免软解状态黏到其它频道 */
-    private val softwareDecodeUrls = LinkedHashSet<String>()
+    /** 触发过「有声无画」、需要软解优先的线路地址：按线路记忆并落 SP，重启后仍然生效 */
+    private val softwareDecodeUrls = LinkedHashSet(SP.videoPlayerSoftwareDecodeUrlList)
 
     /**
      * 历史上真实渲染出视频帧的线路地址：用于「先有画面、中途视频轨消失」的诊断与判定
@@ -603,10 +604,12 @@ class LeanbackMedia3VideoPlayer(
         if (preferSoftwareDecode) {
             synchronized(softwareDecodeUrls) {
                 softwareDecodeUrls.add(url)
-                // 上限保护：避免长期运行累积过多失效线路地址
-                while (softwareDecodeUrls.size > 32) {
+                // 上限保护：按最早加入顺序淘汰，避免长期运行累积过多失效线路地址
+                while (softwareDecodeUrls.size > Constants.VIDEO_PLAYER_SOFTWARE_DECODE_URL_MAX) {
                     softwareDecodeUrls.remove(softwareDecodeUrls.first())
                 }
+                // 落 SP：重启后同一条线路直接软解优先，不再重走一遍 8 秒「有声无画」看门狗
+                SP.videoPlayerSoftwareDecodeUrlList = softwareDecodeUrls.toList()
             }
         }
         replacePlayer(preferSoftwareDecode, live)

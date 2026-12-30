@@ -346,6 +346,18 @@ object Constants {
     const val POSTER_IMAGE_TIMEOUT = 10000L
 
     /**
+     * 海报磁盘缓存总大小上限（字节）
+     * 超出后按最旧（最后修改时间最早）淘汰，避免 cacheDir 无限膨胀挤占 3GB 设备的存储与内存映射
+     */
+    const val POSTER_DISK_CACHE_MAX_BYTES = 200L * 1024 * 1024
+
+    /**
+     * 系统内存吃紧后暂停海报预取的时长（毫秒）
+     * 预取只是体验优化，内存压力下应让路；定时自动恢复，避免永久关闭
+     */
+    const val POSTER_PRELOAD_PAUSE_MS = 1000L * 60
+
+    /**
      * 播放器 userAgent
      */
     const val VIDEO_PLAYER_USER_AGENT = "ExoPlayer"
@@ -462,6 +474,12 @@ object Constants {
      * 与 8 秒「有声无画」看门狗、4 秒卡顿判定并存，互不替代（规范禁止放宽看门狗）。
      */
     const val VIDEO_PLAYER_FIRST_FRAME_TIMEOUT = 5500L
+
+    /**
+     * 「需要软解优先」的线路地址名单上限（条）
+     * 名单落 SP 跨重启生效，超出后按最早加入顺序淘汰，避免长期运行累积过多地址。
+     */
+    const val VIDEO_PLAYER_SOFTWARE_DECODE_URL_MAX = 32
 
     /**
      * 直播档缓冲参数（毫秒），仅直播生效；点播沿用 Media3 默认值

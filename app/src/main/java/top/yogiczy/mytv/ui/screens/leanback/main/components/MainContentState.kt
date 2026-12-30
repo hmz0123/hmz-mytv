@@ -56,6 +56,9 @@ class LeanbackMainContentState(
     /** 当前频道的线路探活任务，换台时取消，避免请求堆积 */
     private var probeJob: Job? = null
 
+    /** 频道 → 最近一次播放成功的线路（进程内记忆）：换台时优先复用，避免每次都重新试错 */
+    private val channelLineMemory = ChannelLineMemory()
+
     /** 最近一次已处理的故障（线路地址 + 时间）：onError 与 onCutoff 往往连在一起，用于去重 */
     private var lastFaultUrl: String? = null
     private var lastFaultAt = 0L
@@ -227,6 +230,8 @@ class LeanbackMainContentState(
 
             // 播放成功：该线路恢复健康分（异步落库），并刷新沉底排序
             currentUrl()?.let { url ->
+                // 记忆该频道最近一次真正播成功的线路：换台回来时优先复用
+                channelLineMemory.remember(_currentIptv.name, url)
                 coroutineScope.launch {
                     runCatching { IptvHealthRepository.recordPlaySuccess(url) }
                     refreshUrlOrder()
@@ -585,17 +590,30 @@ class LeanbackMainContentState(
         }
 
         _currentIptvUrlIdx = if (urlIdx == null) {
-            // 自动选首选线路：跳过「刚失败」冷却中的线路（手动切线路不受影响）；
-            // 优先从记忆中选择可播放的域名，没有记忆时按健康分取第一路高分线路（低分线路已沉底）
+            // 自动选首选线路（优先级从高到低）：
+            // 1. 该频道最近一次真正播成功的线路（进程内记忆），前提是它没在冷却期、也没沉底；
+            // 2. 记忆里可播放的域名（跨频道的粗粒度记忆）；
+            // 3. 按健康分取第一路高分线路（低分线路已沉底）。
+            // 全程跳过「刚失败」冷却中的线路（手动切线路不受影响）。
             val urlList = _currentIptv.urlList
+            val lastGoodIdx = channelLineMemory.lastGoodUrl(_currentIptv.name)
+                ?.let { urlList.indexOf(it) }
+                ?.takeIf { idx ->
+                    idx >= 0 &&
+                            !IptvHealthRepository.isCoolingDown(urlList[idx]) &&
+                            !IptvHealthRepository.isSunk(urlList[idx])
+                } ?: -1
             val rememberedIdx = urlList.indexOfFirst {
                 !IptvHealthRepository.isCoolingDown(it) && SP.iptvPlayableHostList.contains(getUrlHost(it))
             }
             val orderedIndices = IptvHealthRepository.orderUrlIndices(urlList)
-            if (rememberedIdx >= 0) rememberedIdx
-            else orderedIndices.firstOrNull { !IptvHealthRepository.isCoolingDown(urlList[it]) }
-                ?: orderedIndices.firstOrNull()
-                ?: 0
+            when {
+                lastGoodIdx >= 0 -> lastGoodIdx
+                rememberedIdx >= 0 -> rememberedIdx
+                else -> orderedIndices.firstOrNull { !IptvHealthRepository.isCoolingDown(urlList[it]) }
+                    ?: orderedIndices.firstOrNull()
+                    ?: 0
+            }
         } else {
             (urlIdx + _currentIptv.urlList.size) % _currentIptv.urlList.size
         }

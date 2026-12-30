@@ -1,5 +1,6 @@
 package top.yogiczy.mytv.ui.utils
 
+import android.content.ComponentCallbacks2
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
@@ -25,6 +26,9 @@ import java.util.concurrent.TimeUnit
 object PosterImageLoader {
     private val log = Logger.create(javaClass.simpleName)
 
+    /** 海报磁盘缓存文件名前缀（与 FileCacheRepository.clearAppCache 的清理前缀保持一致） */
+    private const val POSTER_CACHE_PREFIX = "poster_"
+
     private val client by lazy {
         OkHttpClient.Builder()
             .connectTimeout(6, TimeUnit.SECONDS)
@@ -39,7 +43,11 @@ object PosterImageLoader {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
 
-    private fun cacheFile(url: String) = File(AppGlobal.cacheDir, "poster_${url.hashCode()}.img")
+    /** 预取暂停截止时间（毫秒时间戳）：内存吃紧期间不再预取，到点自动恢复 */
+    @Volatile
+    private var preloadPausedUntil = 0L
+
+    private fun cacheFile(url: String) = File(AppGlobal.cacheDir, "$POSTER_CACHE_PREFIX${url.hashCode()}.img")
 
     /**
      * 加载海报
@@ -79,6 +87,9 @@ object PosterImageLoader {
      */
     suspend fun preload(url: String) {
         if (url.isBlank()) return
+        // 内存吃紧期间暂停预取（[Constants.POSTER_PRELOAD_PAUSE_MS] 后自动恢复）：
+        // 预取只是体验优化，不该在低内存设备上和播放抢资源
+        if (System.currentTimeMillis() < preloadPausedUntil) return
         if (memoryCache.get(url) != null) return
         if (cacheFile(url).exists()) return
 
@@ -95,7 +106,47 @@ object PosterImageLoader {
     }.getOrNull()
 
     private fun writeCacheFile(url: String, bytes: ByteArray) {
-        runCatching { cacheFile(url).writeBytes(bytes) }
+        runCatching {
+            cacheFile(url).writeBytes(bytes)
+            // 写入后做一次容量治理：超出 [Constants.POSTER_DISK_CACHE_MAX_BYTES] 时按最旧淘汰。
+            // 调用方都在 IO 线程，不会阻塞主线程。
+            PosterDiskCache.enforceLimit(
+                dir = AppGlobal.cacheDir,
+                prefix = POSTER_CACHE_PREFIX,
+                maxBytes = Constants.POSTER_DISK_CACHE_MAX_BYTES,
+            )
+        }
+    }
+
+    /**
+     * 系统内存吃紧时的兜底（由 Application 的 ComponentCallbacks2 转发）
+     *
+     * - 收缩内存 Bitmap 缓存：立刻释放可回收的位图内存（3GB 设备上这是海报墙 OOM 的主因）；
+     * - 暂停预取一段时间（[Constants.POSTER_PRELOAD_PAUSE_MS] 后自动恢复），不再和播放抢资源。
+     *
+     * 按 level 从重到轻处理：退到后台直接清空，运行期吃紧则保留一半。
+     */
+    fun trimMemory(level: Int) {
+        val usedBytes = memoryCache.size()
+        when {
+            level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> {
+                memoryCache.evictAll()
+                preloadPausedUntil = System.currentTimeMillis() + Constants.POSTER_PRELOAD_PAUSE_MS
+            }
+
+            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> {
+                memoryCache.trimToSize(usedBytes / 2)
+                preloadPausedUntil = System.currentTimeMillis() + Constants.POSTER_PRELOAD_PAUSE_MS
+            }
+
+            level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> {
+                memoryCache.trimToSize(usedBytes / 2)
+            }
+
+            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE -> {
+                memoryCache.trimToSize(usedBytes * 3 / 4)
+            }
+        }
     }
 
     private suspend fun download(url: String): ByteArray? = runCatching {
