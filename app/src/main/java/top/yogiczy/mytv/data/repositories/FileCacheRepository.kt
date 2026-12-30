@@ -42,6 +42,14 @@ abstract class FileCacheRepository(
         file.writeText(data)
     }
 
+    /**
+     * 写入缓存（供「强制刷新成功后覆盖缓存」使用）
+     * 空数据不落盘，避免把空桩缓存写进去一整天
+     */
+    protected suspend fun writeCacheData(data: String) {
+        if (data.isNotBlank()) setCacheData(data)
+    }
+
     protected suspend fun getOrRefresh(cacheTime: Long, refreshOp: suspend () -> String): String {
         return getOrRefresh(
             { lastModified, _ -> System.currentTimeMillis() - lastModified >= cacheTime },

@@ -59,6 +59,12 @@ class LeanbackMainContentState(
     /** 频道 → 最近一次播放成功的线路（进程内记忆）：换台时优先复用，避免每次都重新试错 */
     private val channelLineMemory = ChannelLineMemory()
 
+    /**
+     * 直播是否已停在终态（线路均不可用 / 音视频双轨缺失 / 自动切源超限）
+     * 后台刷新拿到新线路池时据此自动拯救；一旦重新就绪即清除
+     */
+    private var liveTerminalStopped = false
+
     /** 最近一次已处理的故障（线路地址 + 时间）：onError 与 onCutoff 往往连在一起，用于去重 */
     private var lastFaultUrl: String? = null
     private var lastFaultAt = 0L
@@ -117,7 +123,15 @@ class LeanbackMainContentState(
     var channelListFocusedRowKey by mutableStateOf<String?>(null)
 
     /** 当前播放频道所属分组下标（无匹配时回落到首个分组） */
-    fun currentIptvGroupIdx(): Int = maxOf(0, iptvGroupList.iptvGroupIdx(_currentIptv))
+    fun currentIptvGroupIdx(): Int =
+        maxOf(0, LiveChannelLocator.groupIndexOfChannel(iptvGroupList, _currentIptv))
+
+    /**
+     * 当前播放频道在整份列表里的序号（0 起，无匹配时回落 0）
+     * 供界面展示频道号；列表刷新后按频道名定位，避免线路池变化导致序号错乱
+     */
+    fun currentIptvIndex(): Int =
+        maxOf(0, LiveChannelLocator.indexOfChannel(iptvGroupList, _currentIptv))
 
     /** 分组级行 key */
     fun channelListGroupRowKey(groupIdx: Int): String = "g_$groupIdx"
@@ -129,7 +143,7 @@ class LeanbackMainContentState(
     fun channelListPlayingChannelRowKey(groupIdx: Int = currentIptvGroupIdx()): String? {
         val channels = iptvGroupList.getOrNull(groupIdx)?.iptvList ?: return null
         if (channels.isEmpty()) return null
-        val idx = channels.indexOfFirst { it == _currentIptv }.takeIf { it >= 0 } ?: 0
+        val idx = LiveChannelLocator.indexInGroup(channels, _currentIptv).takeIf { it >= 0 } ?: 0
         return "c_${groupIdx}_$idx"
     }
 
@@ -230,6 +244,8 @@ class LeanbackMainContentState(
 
             // 播放成功：该线路恢复健康分（异步落库），并刷新沉底排序
             currentUrl()?.let { url ->
+                // 真正播通：解除终态标记（后续新线路池到达不再触发自动拯救）
+                liveTerminalStopped = false
                 // 记忆该频道最近一次真正播成功的线路：换台回来时优先复用
                 channelLineMemory.remember(_currentIptv.name, url)
                 coroutineScope.launch {
@@ -279,6 +295,16 @@ class LeanbackMainContentState(
             handlePlaybackFault(reason = "线路卡顿")
         }
 
+        // 直播流「意外结束」（STATE_ENDED）：源站截断 / 防盗链过期时，ExoPlayer 播完已缓存切片就停在
+        // ENDED——不报错、位置也不再推进。直播立即换线且**不重连同一地址**（同一地址重连无意义）；
+        // 点播 ENDED 属于正常播完，保持现状不处理。
+        videoPlayerState.onEnded {
+            if (_isVodPlayback) return@onEnded
+            if (_currentIptv.urlList.isEmpty()) return@onEnded
+
+            handlePlaybackFault(reason = "直播流意外结束", allowReconnect = false)
+        }
+
         // 播放进度心跳：点播态按节流落库，用于断点续播
         videoPlayerState.onProgress { positionMs, durationMs ->
             handleVodProgress(positionMs, durationMs)
@@ -318,13 +344,16 @@ class LeanbackMainContentState(
     }
 
     /**
-     * 统一处理一次播放故障（加载失败 / 播放错误 / 卡顿）
+     * 统一处理一次播放故障（加载失败 / 播放错误 / 卡顿 / 流意外结束）
      *
      * 1. 去重：线上断流时 onError 与 onCutoff 常先后触发，同一线路 [Constants.LIVE_FAULT_DEDUPE_INTERVAL] 内只处理一次；
      * 2. 扣分在后台线程完成后再刷新排序，保证切源时的「分数门槛」用的是扣分后的最新分数；
      * 3. 全程不阻塞主线程。
+     *
+     * @param allowReconnect 没有可用候选时是否允许静默重连当前地址；
+     *        直播流 ENDED 这类「同一地址重连无意义」的故障传 false，直接进入终态。
      */
-    private fun handlePlaybackFault(reason: String) {
+    private fun handlePlaybackFault(reason: String, allowReconnect: Boolean = true) {
         val failedUrl = currentUrl() ?: return
 
         val now = System.currentTimeMillis()
@@ -338,7 +367,7 @@ class LeanbackMainContentState(
         coroutineScope.launch {
             runCatching { IptvHealthRepository.recordTimeout(failedUrl, reason) }
             refreshUrlOrder()
-            switchToBestUrl(reason)
+            switchToBestUrl(reason, allowReconnect)
         }
     }
 
@@ -394,6 +423,8 @@ class LeanbackMainContentState(
         } else {
             "当前线路无画面（纯音频）且没有其它可用线路，请换台或按返回选台"
         }
+        // 进入终态：后台刷新拿到新线路池时可自动拯救
+        liveTerminalStopped = true
         videoPlayerState.showPlaybackError(message)
         videoPlayerState.pause()
         LeanbackToastState.I.showToast(message)
@@ -432,7 +463,7 @@ class LeanbackMainContentState(
      * 4. 确实没有其它可用线路时最多静默重连当前线路 [Constants.LIVE_RECONNECT_MAX_WITHOUT_BETTER] 次，
      *    仍失败则彻底停止自动重试，把选择权交还用户（避免无限重启播放、无限刷提示）。
      */
-    private fun switchToBestUrl(reason: String) {
+    private fun switchToBestUrl(reason: String, allowReconnect: Boolean = true) {
         val playingUrl = currentUrl() ?: return
         // 当前线路已被判定失败：进入「刚失败」冷却期，冷却内不再被自动选中（手动切线路不受影响）
         IptvHealthRepository.markPlayFailed(playingUrl)
@@ -457,8 +488,16 @@ class LeanbackMainContentState(
                 stopAndNotifyAvIncomplete(reason)
                 return
             }
+            // 同一地址重连无意义的故障（如直播流已 ENDED、防盗链过期）：不再浪费一次首帧超时
+            if (!allowReconnect) {
+                log.w("$reason，无可用线路且不允许重连同一地址，已停止自动切换")
+                liveTerminalStopped = true
+                LeanbackToastState.I.showToast("线路均不可用，请手动选择线路")
+                return
+            }
             if (reconnectWithoutBetterCount >= Constants.LIVE_RECONNECT_MAX_WITHOUT_BETTER) {
                 log.w("$reason，线路均不可用，已停止自动切换与重连")
+                liveTerminalStopped = true
                 LeanbackToastState.I.showToast("线路均不可用，请手动选择线路")
                 return
             }
@@ -484,6 +523,7 @@ class LeanbackMainContentState(
         }
         if (autoSwitchCount >= maxPerWindow) {
             log.w("$reason，自动切源已达上限（$maxPerWindow 次/分钟），停止自动切换")
+            liveTerminalStopped = true
             LeanbackToastState.I.showToast("线路均不可用，请手动选择线路")
             return
         }
@@ -520,32 +560,113 @@ class LeanbackMainContentState(
 
     /**
      * 同步最新直播源分组列表（异步加载完成后调用）
-     * 若当前还没有可播放频道（启动时列表为空），自动选择上次播放的频道并起播；
-     * 已有频道在播时不打断播放
+     *
+     * - 当前还没有可播放频道（启动时列表为空）：自动选择上次播放的频道并起播；
+     * - 已有频道在播：**热更新当前频道的备用线路池**（不打断正在播放的画面），
+     *   若当前已停在终态则用新池自动拯救；点播态只更新列表、绝不自动起播。
      */
     fun updateIptvGroupList(iptvGroupList: IptvGroupList) {
         this.iptvGroupList = iptvGroupList
 
-        // 点播播放中不自动起播直播频道，避免直播源晚于点播加载完成时把点播顶掉
-        if (_isVodPlayback) return
         if (iptvGroupList.iptvList.isEmpty()) return
-        if (_currentIptv.urlList.isNotEmpty()) return
 
-        changeCurrentIptv(iptvGroupList.iptvList.getOrElse(SP.iptvLastIptvIdx) {
-            iptvGroupList.firstOrNull()?.iptvList?.firstOrNull() ?: Iptv()
-        })
+        // 还没有可播放频道：点播播放中不自动起播直播频道，避免直播源晚于点播加载完成时把点播顶掉
+        if (_currentIptv.urlList.isEmpty()) {
+            if (_isVodPlayback) return
+
+            changeCurrentIptv(iptvGroupList.iptvList.getOrElse(SP.iptvLastIptvIdx) {
+                iptvGroupList.firstOrNull()?.iptvList?.firstOrNull() ?: Iptv()
+            })
+            return
+        }
+
+        hotUpdateCurrentIptvPool()
+    }
+
+    /**
+     * 后台刷新拿到新订阅源后，热更新当前频道的备用线路池
+     *
+     * - 按频道名在新列表里匹配当前频道（解析层已归一化频道名），用新池替换旧池；
+     * - 正在播放的地址若不在新池里，保留它（追加进新池），保证「当前线路」不丢、不打断播放；
+     * - 线路池真的变了才继续，避免无意义的排序刷新；
+     * - 若当前已停在终态（线路均不可用 / 双轨缺失 / 切源超限），立刻用新池重选起播（自动拯救）。
+     */
+    private fun hotUpdateCurrentIptvPool() {
+        val playingUrl = currentUrl() ?: return
+        val matched = LiveChannelLocator.findChannel(iptvGroupList, _currentIptv) ?: return
+        if (matched.urlList == _currentIptv.urlList) return
+
+        val newUrlList = if (matched.urlList.contains(playingUrl)) {
+            matched.urlList
+        } else {
+            // 旧地址不在新池里：继续播它，同时把新池作为备用（避免热更新后「当前线路」丢失）
+            matched.urlList + playingUrl
+        }
+
+        _currentIptv = matched.copy(urlList = newUrlList)
+        _currentIptvUrlIdx = newUrlList.indexOf(playingUrl)
+        refreshUrlOrder()
+        // 热更新后同步修正「上次播放频道序号」：全等匹配会因线路池变化失效，必须按频道名定位
+        LiveChannelLocator.indexOfChannel(iptvGroupList, _currentIptv)
+            .takeIf { it >= 0 }
+            ?.let { SP.iptvLastIptvIdx = it }
+        log.i("热更新线路池：${_currentIptv.name} 共 ${newUrlList.size} 条（当前线路保持不变）")
+
+        // 终态拯救：旧池已全部失效，新池到了就重新选路起播（点播态不触碰直播画面）
+        if (liveTerminalStopped && !_isVodPlayback) {
+            liveTerminalStopped = false
+            resetSwitchGuards()
+            // byAuto=true：不弹手动切线提示、不重复重置节流计数（上面已重置）
+            changeCurrentIptv(_currentIptv, urlIdx = pickPreferredUrlIdx(_currentIptv), byAuto = true)
+        }
+    }
+
+    /**
+     * 自动选首选线路（优先级从高到低）：
+     * 1. 该频道最近一次真正播成功的线路（进程内记忆），前提是它没在冷却期、也没沉底；
+     * 2. 记忆里可播放的域名（跨频道的粗粒度记忆）；
+     * 3. 按健康分取第一路高分线路（低分线路已沉底）。
+     * 全程跳过「刚失败」冷却中的线路（手动切线路不受影响）。
+     */
+    private fun pickPreferredUrlIdx(iptv: Iptv): Int {
+        val urlList = iptv.urlList
+        if (urlList.isEmpty()) return 0
+
+        val lastGoodIdx = channelLineMemory.lastGoodUrl(iptv.name)
+            ?.let { urlList.indexOf(it) }
+            ?.takeIf { idx ->
+                idx >= 0 &&
+                        !IptvHealthRepository.isCoolingDown(urlList[idx]) &&
+                        !IptvHealthRepository.isSunk(urlList[idx])
+            } ?: -1
+        val rememberedIdx = urlList.indexOfFirst {
+            !IptvHealthRepository.isCoolingDown(it) && SP.iptvPlayableHostList.contains(getUrlHost(it))
+        }
+        val orderedIndices = IptvHealthRepository.orderUrlIndices(urlList)
+
+        return when {
+            lastGoodIdx >= 0 -> lastGoodIdx
+            rememberedIdx >= 0 -> rememberedIdx
+            else -> orderedIndices.firstOrNull { !IptvHealthRepository.isCoolingDown(urlList[it]) }
+                ?: orderedIndices.firstOrNull()
+                ?: 0
+        }
     }
 
     private fun getPrevIptv(): Iptv {
+        // 按频道名定位（列表刷新后线路池会变，全等匹配会失效）；定位不到时保持当前频道，不乱跳首尾
+        val currentIndex = LiveChannelLocator.indexOfChannel(iptvGroupList, _currentIptv)
+        if (currentIndex < 0) return _currentIptv
 
-        val currentIndex = iptvGroupList.iptvIdx(_currentIptv)
         return iptvGroupList.iptvList.getOrElse(currentIndex - 1) {
             iptvGroupList.lastOrNull()?.iptvList?.lastOrNull() ?: Iptv()
         }
     }
 
     private fun getNextIptv(): Iptv {
-        val currentIndex = iptvGroupList.iptvIdx(_currentIptv)
+        val currentIndex = LiveChannelLocator.indexOfChannel(iptvGroupList, _currentIptv)
+        if (currentIndex < 0) return _currentIptv
+
         return iptvGroupList.iptvList.getOrElse(currentIndex + 1) {
             iptvGroupList.firstOrNull()?.iptvList?.firstOrNull() ?: Iptv()
         }
@@ -581,7 +702,10 @@ class LeanbackMainContentState(
         _isTempPanelVisible = true
 
         _currentIptv = iptv
-        SP.iptvLastIptvIdx = iptvGroupList.iptvIdx(_currentIptv)
+        // 按频道名定位「上次播放频道序号」：全等匹配在列表刷新后会失效，写 -1 会让下次启动跳到末尾
+        LiveChannelLocator.indexOfChannel(iptvGroupList, _currentIptv)
+            .takeIf { it >= 0 }
+            ?.let { SP.iptvLastIptvIdx = it }
 
         // 没有可用播放地址时直接返回，避免下标越界闪退（例如直播源解析异常/为空）
         if (_currentIptv.urlList.isEmpty()) {
@@ -590,30 +714,7 @@ class LeanbackMainContentState(
         }
 
         _currentIptvUrlIdx = if (urlIdx == null) {
-            // 自动选首选线路（优先级从高到低）：
-            // 1. 该频道最近一次真正播成功的线路（进程内记忆），前提是它没在冷却期、也没沉底；
-            // 2. 记忆里可播放的域名（跨频道的粗粒度记忆）；
-            // 3. 按健康分取第一路高分线路（低分线路已沉底）。
-            // 全程跳过「刚失败」冷却中的线路（手动切线路不受影响）。
-            val urlList = _currentIptv.urlList
-            val lastGoodIdx = channelLineMemory.lastGoodUrl(_currentIptv.name)
-                ?.let { urlList.indexOf(it) }
-                ?.takeIf { idx ->
-                    idx >= 0 &&
-                            !IptvHealthRepository.isCoolingDown(urlList[idx]) &&
-                            !IptvHealthRepository.isSunk(urlList[idx])
-                } ?: -1
-            val rememberedIdx = urlList.indexOfFirst {
-                !IptvHealthRepository.isCoolingDown(it) && SP.iptvPlayableHostList.contains(getUrlHost(it))
-            }
-            val orderedIndices = IptvHealthRepository.orderUrlIndices(urlList)
-            when {
-                lastGoodIdx >= 0 -> lastGoodIdx
-                rememberedIdx >= 0 -> rememberedIdx
-                else -> orderedIndices.firstOrNull { !IptvHealthRepository.isCoolingDown(urlList[it]) }
-                    ?: orderedIndices.firstOrNull()
-                    ?: 0
-            }
+            pickPreferredUrlIdx(_currentIptv)
         } else {
             (urlIdx + _currentIptv.urlList.size) % _currentIptv.urlList.size
         }

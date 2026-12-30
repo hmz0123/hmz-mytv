@@ -97,6 +97,13 @@ object Constants {
     const val IPTV_SOURCE_LOAD_TIMEOUT = 1000L * 15
 
     /**
+     * 后台强制刷新（stale-while-revalidate）的最小间隔（毫秒）
+     * 进入直播页 / 打开面板 / 换台空闲都会触发一次刷新，这里统一节流，
+     * 避免频繁换台时反复拉取订阅源；刷新失败保留旧缓存，不影响当前播放。
+     */
+    const val IPTV_SOURCE_REFRESH_MIN_INTERVAL_MS = 1000L * 60
+
+    /**
      * 节目单单次加载超时（毫秒）
      */
     const val EPG_LOAD_TIMEOUT = 1000L * 30

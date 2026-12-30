@@ -70,6 +70,8 @@ fun LeanbackMainContent(
     iptvGroupList: IptvGroupList = IptvGroupList(),
     epgList: EpgList = EpgList(),
     onRequestIptvSource: () -> Unit = {},
+    /** 后台强制刷新订阅源（stale-while-revalidate）：成功后热更新当前频道线路池 */
+    onRequestIptvSourceRefresh: () -> Unit = {},
     pendingVodPlayback: VodPlaybackRequest? = null,
     onPendingVodPlaybackConsumed: () -> Unit = {},
     /** 点播是否来自首页：true 时退出点播回首页详情页，false 时恢复直播画面 */
@@ -114,6 +116,19 @@ fun LeanbackMainContent(
         mainContentState.isChannelListVisible,
     ) {
         onRequestIptvSource()
+    }
+
+    // 后台强制刷新（stale-while-revalidate）：进入直播页、打开面板、换台空闲各触发一次，
+    // 60 秒最小间隔 + 15 秒超时由 ViewModel 与仓库层保证；刷新成功后热更新当前频道的备用线路池。
+    // 点播播放中不触发，避免看剧时抢网络；换台后先等 3 秒空闲，避开起播高峰。
+    LaunchedEffect(
+        mainContentState.isQuickPanelVisible,
+        mainContentState.isChannelListVisible,
+        mainContentState.currentIptv.name,
+    ) {
+        if (mainContentState.isVodPlayback) return@LaunchedEffect
+        kotlinx.coroutines.delay(3000)
+        onRequestIptvSourceRefresh()
     }
 
     // 从首页点播详情/搜索确认后：用同一个播放器起播点播，进入点播态（键位与直播隔离）
@@ -432,7 +447,7 @@ fun LeanbackMainContent(
                         && panelChannelNoSelectState.channelNo.isEmpty()
             }) {
                 LeanbackPanelTempScreen(
-                    channelNoProvider = { iptvGroupList.iptvIdx(mainContentState.currentIptv) + 1 },
+                    channelNoProvider = { mainContentState.currentIptvIndex() + 1 },
                     currentIptvProvider = { mainContentState.currentIptv },
                     currentIptvUrlIdxProvider = { mainContentState.currentIptvUrlIdx },
                     // 自动换源已不弹 Toast：临时面板按健康分序显示「线路 X/Y」作为唯一反馈
@@ -469,7 +484,7 @@ fun LeanbackMainContent(
                 currentIptvUrlOrderProvider = { mainContentState.urlOrder },
                 currentProgrammesProvider = { epgList.currentProgrammes(mainContentState.currentIptv) },
                 currentIptvChannelNoProvider = {
-                    (iptvGroupList.iptvIdx(mainContentState.currentIptv) + 1).toString()
+                    (mainContentState.currentIptvIndex() + 1).toString()
                         .padStart(2, '0')
                 },
                 videoPlayerMetadataProvider = { videoPlayerState.metadata },

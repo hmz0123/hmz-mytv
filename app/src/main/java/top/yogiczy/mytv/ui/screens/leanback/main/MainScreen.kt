@@ -28,6 +28,7 @@ fun LeanbackMainScreen(
         iptvGroupList = uiState.iptvGroupList,
         epgList = uiState.epgList,
         onRequestIptvSource = mainViewModel::loadIptvSource,
+        onRequestIptvSourceRefresh = mainViewModel::refreshIptvSource,
         onBackPressed = onBackPressed,
         pendingVodPlayback = pendingVodPlayback,
         onPendingVodPlaybackConsumed = onPendingVodPlaybackConsumed,

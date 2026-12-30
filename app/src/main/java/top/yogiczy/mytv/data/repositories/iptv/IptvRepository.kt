@@ -10,6 +10,7 @@ import top.yogiczy.mytv.R
 import top.yogiczy.mytv.data.entities.Iptv
 import top.yogiczy.mytv.data.entities.IptvGroup
 import top.yogiczy.mytv.data.entities.IptvGroupList
+import top.yogiczy.mytv.data.entities.IptvGroupList.Companion.iptvList
 import top.yogiczy.mytv.data.entities.IptvList
 import top.yogiczy.mytv.data.repositories.FileCacheRepository
 import top.yogiczy.mytv.data.repositories.iptv.parser.IptvParser
@@ -111,18 +112,43 @@ class IptvRepository : FileCacheRepository("iptv_v2.txt") {
 
     /**
      * 获取直播源分组列表（优先使用未过期的本地缓存，否则发起网络请求）
+     *
+     * @param forceRefresh 强制刷新（stale-while-revalidate）：无论缓存是否过期都拉一次新源；
+     *        拉取或解析失败时**保留并回落旧缓存**，只有「刷新失败且没有任何缓存」才抛错，
+     *        避免一次网络抖动把正在观看的线路池清空。
      */
     suspend fun getIptvGroupList(
         sourceUrl: String,
         cacheTime: Long,
         simplify: Boolean = false,
+        forceRefresh: Boolean = false,
     ): IptvGroupList {
         try {
-            val sourceData = getOrRefresh(cacheTime) {
-                fetchSource(sourceUrl)
+            if (!forceRefresh) {
+                val sourceData = getOrRefresh(cacheTime) {
+                    fetchSource(sourceUrl)
+                }
+                return parseSource(sourceUrl, sourceData, simplify)
             }
 
-            return parseSource(sourceUrl, sourceData, simplify)
+            // 强制刷新：只有「拉取成功且解析出可用频道」才覆盖缓存，避免把坏内容写进缓存
+            val fresh = runCatching { fetchSource(sourceUrl) }
+                .onFailure { log.w("强制刷新直播源失败，回落旧缓存：$sourceUrl", it) }
+                .getOrNull()
+
+            if (!fresh.isNullOrBlank()) {
+                val parsed = runCatching { parseSource(sourceUrl, fresh, simplify) }.getOrNull()
+                if (parsed != null && parsed.iptvList.isNotEmpty()) {
+                    writeCacheData(fresh)
+                    log.i("强制刷新直播源成功：${parsed.iptvList.size} 个频道")
+                    return parsed
+                }
+                log.w("强制刷新内容解析失败，保留旧缓存：$sourceUrl")
+            }
+
+            val cached = getCachedDataOrNull()
+                ?: throw Exception("强制刷新失败且没有可用缓存")
+            return parseSource(sourceUrl, cached, simplify)
         } catch (ex: Exception) {
             log.e("获取直播源失败", ex)
             throw Exception(ex)

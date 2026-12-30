@@ -93,6 +93,14 @@ abstract class LeanbackVideoPlayer(
     /** 「解码能力不足」回调：4K 内容硬解失败后落到软解，上层应直接换线而不是继续软解 */
     private val onDecoderUnsupportedListeners = mutableListOf<(reason: String) -> Unit>()
 
+    /**
+     * 「播放结束」回调（`Player.STATE_ENDED`）
+     *
+     * 直播流因源站截断 / 防盗链过期而播完已缓存切片时，ExoPlayer 会进入 ENDED 且**不报任何错误**，
+     * 只能靠上层显式监听才能立刻换线；点播 ENDED 属于正常播完，由上层忽略。
+     */
+    private val onEndedListeners = mutableListOf<() -> Unit>()
+
     private fun clearAllListeners() {
         onResolutionListeners.clear()
         onErrorListeners.clear()
@@ -105,6 +113,11 @@ abstract class LeanbackVideoPlayer(
         onNoVideoFrameListeners.clear()
         onNoAudioFrameListeners.clear()
         onDecoderUnsupportedListeners.clear()
+        onEndedListeners.clear()
+    }
+
+    protected fun triggerEnded() {
+        onEndedListeners.forEach { it() }
     }
 
     protected fun triggerResolution(width: Int, height: Int) {
@@ -258,6 +271,11 @@ abstract class LeanbackVideoPlayer(
 
     fun onNoAudioFrame(listener: () -> Unit) {
         onNoAudioFrameListeners.add(listener)
+    }
+
+    /** 「播放结束」回调：直播用于识别「流意外结束」，点播由上层忽略 */
+    fun onEnded(listener: () -> Unit) {
+        onEndedListeners.add(listener)
     }
 
     /** 「解码能力不足」回调（4K 落到软解）：由上层决定换到哪条线路 */

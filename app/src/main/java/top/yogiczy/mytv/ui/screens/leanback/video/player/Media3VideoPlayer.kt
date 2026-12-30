@@ -441,6 +441,16 @@ class LeanbackMedia3VideoPlayer(
                         delay(1000)
                     }
                 }
+            } else if (playbackState == Player.STATE_ENDED) {
+                // 直播流「意外结束」：源站截断 / 防盗链过期时，ExoPlayer 播完已缓存切片就会进入 ENDED，
+                // 既不报错也不推进位置。直播立即停掉位置心跳与卡顿判定（避免 4 秒后再重复报一次「卡顿」），
+                // 并把结束事件交给上层立刻换线；点播 ENDED 属于正常播完，心跳与进度落库保持原样。
+                if (liveProfile) {
+                    updatePositionJob?.cancel()
+                    updatePositionJob = null
+                    triggerPlayIntent(false)
+                }
+                triggerEnded()
             } else if (playbackState == Player.STATE_IDLE) {
                 triggerPlayIntent(false)
             }

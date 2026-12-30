@@ -104,6 +104,9 @@ class LeanbackVideoPlayerState(
     /** 「解码能力不足」（4K 落到软解）回调：交给上层直接换线 */
     private val onDecoderUnsupportedListeners = mutableListOf<(reason: String) -> Unit>()
 
+    /** 「播放结束」回调：直播用于识别「流意外结束」，点播由上层忽略 */
+    private val onEndedListeners = mutableListOf<() -> Unit>()
+
     fun onReady(listener: () -> Unit) {
         onReadyListeners.add(listener)
     }
@@ -133,6 +136,11 @@ class LeanbackVideoPlayerState(
     /** 「解码能力不足」（4K 落到软解）回调：交给上层直接换线，不做软解兜底 */
     fun onDecoderUnsupported(listener: (reason: String) -> Unit) {
         onDecoderUnsupportedListeners.add(listener)
+    }
+
+    /** 「播放结束」回调：直播用于识别「流意外结束」（源站截断 / 防盗链过期），点播保持现状 */
+    fun onEnded(listener: () -> Unit) {
+        onEndedListeners.add(listener)
     }
 
     fun initialize() {
@@ -166,6 +174,7 @@ class LeanbackVideoPlayerState(
         instance.onDecoderUnsupported { reason ->
             onDecoderUnsupportedListeners.forEach { it.invoke(reason) }
         }
+        instance.onEnded { onEndedListeners.forEach { it.invoke() } }
     }
 
     fun release() {
@@ -176,6 +185,7 @@ class LeanbackVideoPlayerState(
         onNoVideoFrameListeners.clear()
         onNoAudioFrameListeners.clear()
         onDecoderUnsupportedListeners.clear()
+        onEndedListeners.clear()
         instance.release()
     }
 }

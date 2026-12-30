@@ -49,6 +49,7 @@ import top.yogiczy.mytv.data.entities.IptvGroupList
 import top.yogiczy.mytv.data.entities.IptvGroupList.Companion.iptvGroupIdx
 import top.yogiczy.mytv.data.utils.Constants
 import top.yogiczy.mytv.ui.rememberLeanbackChildPadding
+import top.yogiczy.mytv.ui.screens.leanback.main.components.LiveChannelLocator
 import top.yogiczy.mytv.ui.theme.LeanbackTheme
 import top.yogiczy.mytv.ui.utils.handleLeanbackKeyEvents
 import kotlin.math.max
@@ -126,7 +127,8 @@ fun LeanbackPanelChannelListScreen(
     }
 
     val listState = rememberTvLazyListState(0)
-    val playingGroupIdx = max(0, iptvGroupList.iptvGroupIdx(currentIptv))
+    // 按频道名定位播放中的分组：后台刷新后线路池会变，data class 全等匹配会失效并回落到首个分组
+    val playingGroupIdx = max(0, LiveChannelLocator.groupIndexOfChannel(iptvGroupList, currentIptv))
     val initialGroupRowIdx = rows.indexOfFirst { it.isGroup && it.groupIdx == playingGroupIdx }
         .coerceAtLeast(0)
 

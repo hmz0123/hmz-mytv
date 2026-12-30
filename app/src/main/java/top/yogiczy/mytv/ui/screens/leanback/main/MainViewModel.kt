@@ -36,6 +36,9 @@ class LeanbackMainViewModel : ViewModel() {
     /** 外网直播源最近一次全部候选失败时间：30 秒冷却，避免面板开关反复触发弱网请求 */
     private var lastIptvLoadFailAt = 0L
 
+    /** 最近一次「后台强制刷新」时间：60 秒最小间隔，避免频繁换台时反复拉取订阅源 */
+    private var lastIptvForceRefreshAt = 0L
+
     init {
         // 启动阶段绝不发起网络请求：仅尝试解析本地缓存（纯文件读取，毫秒级），
         // 无缓存/解析失败则改用内置兜底直播源，界面立刻可用
@@ -79,7 +82,24 @@ class LeanbackMainViewModel : ViewModel() {
      * - 每次尝试带超时，失败按 Constants.HTTP_RETRY_COUNT 重试，最终失败只用 toast 提示，不阻断界面
      * - 单飞控制：已有任务进行中时不重复发起，避免弱网下请求堆积导致 OOM 被杀
      */
-    fun loadIptvSource() {
+    fun loadIptvSource() = loadIptvSourceInternal(forceRefresh = false)
+
+    /**
+     * 后台强制刷新（stale-while-revalidate）
+     *
+     * 无论本地缓存是否过期都拉一次新订阅源，成功后由界面层热更新当前频道的备用线路池；
+     * 刷新失败保留旧缓存（不会清空正在观看的线路池），60 秒内最多触发一次。
+     * 启动阶段不调用本方法，严格保持「启动零联网」。
+     */
+    fun refreshIptvSource() {
+        val now = System.currentTimeMillis()
+        if (now - lastIptvForceRefreshAt < Constants.IPTV_SOURCE_REFRESH_MIN_INTERVAL_MS) return
+        lastIptvForceRefreshAt = now
+
+        loadIptvSourceInternal(forceRefresh = true)
+    }
+
+    private fun loadIptvSourceInternal(forceRefresh: Boolean) {
         if (iptvLoadJob?.isActive == true) return
         // 全部候选刚失败过，30 秒内不再重复请求（面板开关会再次触发本方法）
         if (lastIptvLoadFailAt > 0 && System.currentTimeMillis() - lastIptvLoadFailAt < 30_000L) return
@@ -92,7 +112,7 @@ class LeanbackMainViewModel : ViewModel() {
 
             while (true) {
                 triedSources.add(currentSource)
-                val groupList = tryLoadSource(currentSource)
+                val groupList = tryLoadSource(currentSource, forceRefresh)
 
                 if (groupList != null) {
                     lastIptvLoadFailAt = 0L
@@ -155,8 +175,10 @@ class LeanbackMainViewModel : ViewModel() {
     /**
      * 加载单个直播源（每个候选只尝试一次）：超时或格式错误只记日志并静默跳过，
      * 由上层立即切下一个灾备候选，避免断网时「单源重试次数 × 候选源数」叠加导致几分钟无响应
+     *
+     * @param forceRefresh 强制刷新（失败时由仓库层回落旧缓存）
      */
-    private suspend fun tryLoadSource(sourceUrl: String): IptvGroupList? {
+    private suspend fun tryLoadSource(sourceUrl: String, forceRefresh: Boolean = false): IptvGroupList? {
         _uiState.update { it.copy(iptvLoading = true, iptvError = null) }
 
         val result = runCatching {
@@ -165,6 +187,7 @@ class LeanbackMainViewModel : ViewModel() {
                     sourceUrl = sourceUrl,
                     cacheTime = SP.iptvSourceCacheTime,
                     simplify = SP.iptvSourceSimplify,
+                    forceRefresh = forceRefresh,
                 )
             }
         }
