@@ -156,6 +156,23 @@ object VodSearchTitleIndex {
         "长空之王" to "ckzw",
         "万里归途" to "wlgt",
         "人生大事" to "rsds",
+        // 经典剧集补充：真机反馈输入 sbdks 搜不到《斯巴达克斯》，采集站只支持中文片名
+        // 追加在末尾，避免改变空输入时「高频片名」的前几条展示顺序
+        "斯巴达克斯" to "sbdks",
+        "权力的游戏" to "qldyx",
+        "绝命毒师" to "jmds",
+        "越狱" to "yy",
+        "老友记" to "lyj",
+        "生活大爆炸" to "shdbz",
+        "行尸走肉" to "xszr",
+        "黑镜" to "hj",
+        "西部世界" to "xbsj",
+        "大明王朝1566" to "dmwc1566",
+        "雍正王朝" to "yzwc",
+        "大秦帝国" to "dqdg",
+        "走向共和" to "zxgh",
+        "父母爱情" to "fmaq",
+        "请回答1988" to "qhd1988",
     )
 
     /** 片名 → 首字母缓存（外部片名要实时音译，缓存避免每次按键都重算） */
@@ -226,13 +243,33 @@ object VodSearchTitleIndex {
         }
 
         // 3. 学习词库（聚合搜索命中回流）：纳入匹配，让检索「越用越准」
-        learnedTitles().forEach { title ->
+        // SP 未初始化（如 JVM 单元测试）时静默跳过，不让联想拖垮界面
+        runCatching { learnedTitles() }.getOrDefault(emptySet()).forEach { title ->
             if (result.size >= limit) return@forEach
             val initials = initialsOf(title)
             if (initials.isNotBlank() && initials.startsWith(key)) result.add(title)
         }
 
         return result.take(limit)
+    }
+
+    /**
+     * 纯字母输入的「高匹配中文词」：拼音首字母与输入完全一致的片名
+     *
+     * 采集站只按中文片名检索，敲 sbdks 这类首字母串全网不会有结果；
+     * 命中精确首字母时把搜索直接引导到中文片名（联想词行同时保留可点选的其它候选）。
+     * 只认完全一致、且至少两个字符，避免把正常英文片名或短前缀误判成联想。
+     *
+     * @param extraTitles 本地已知片名（海报墙 + 收藏 + 观看历史）
+     */
+    fun bestMatch(input: String, extraTitles: List<String> = emptyList()): String? {
+        val key = input.trim().lowercase()
+        if (key.length < 2 || key.any { it.code > 127 }) return null
+
+        BUILTIN_TITLE_LIST.firstOrNull { it.second == key }?.let { return it.first }
+        extraTitles.firstOrNull { initialsOf(it) == key }?.let { return it }
+        return runCatching { learnedTitles() }.getOrDefault(emptySet())
+            .firstOrNull { initialsOf(it) == key }
     }
 
     /**
@@ -269,12 +306,11 @@ object VodSearchTitleIndex {
         builtinMap[title]?.let { return it }
         initialsCache[title]?.let { return it }
 
-        // ICU 音译只在 Android 10+ 可用（更低版本找不到类），此时退化为「只有内置词库可匹配」
-        val initials = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            runCatching { icuInitials(title) }.getOrDefault("")
-        } else {
-            ""
-        }
+        // ICU 音译只在 Android 10+ 可用（更低版本找不到类），此时退化为「只有内置词库可匹配」；
+        // 整体 runCatching 同时兜住 JVM 单元测试里 android.os.Build 为桩实现的情况
+        val initials = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) icuInitials(title) else ""
+        }.getOrDefault("")
 
         if (initials.isNotBlank()) initialsCache[title] = initials
         return initials

@@ -4,23 +4,29 @@ import android.content.Context
 import android.view.inputmethod.InputMethodManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -37,9 +43,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import androidx.tv.foundation.lazy.grid.TvGridCells
+import androidx.tv.foundation.lazy.grid.TvLazyVerticalGrid
+import androidx.tv.foundation.lazy.grid.itemsIndexed
 import androidx.tv.foundation.lazy.list.TvLazyColumn
 import androidx.tv.foundation.lazy.list.TvLazyRow
-import androidx.tv.foundation.lazy.list.items
 import androidx.tv.foundation.lazy.list.itemsIndexed
 import androidx.tv.material3.ButtonDefaults
 import kotlinx.coroutines.CancellationException
@@ -54,21 +62,29 @@ import top.yogiczy.mytv.data.entities.VodPlaybackRequest
 import top.yogiczy.mytv.data.entities.VodPosterItem
 import top.yogiczy.mytv.data.repositories.vod.VodLineSpeed
 import top.yogiczy.mytv.data.repositories.vod.VodLineStatus
+import top.yogiczy.mytv.data.repositories.vod.VodLocalRecordRepository
 import top.yogiczy.mytv.data.repositories.vod.VodMerger
 import top.yogiczy.mytv.data.repositories.vod.VodRepository
+import top.yogiczy.mytv.data.repositories.vod.VodSearchHistory
 import top.yogiczy.mytv.data.repositories.vod.VodSearchTitleIndex
 import top.yogiczy.mytv.data.repositories.vod.VodSourceRepository
 import top.yogiczy.mytv.data.repositories.vod.VodSpeedTester
 import top.yogiczy.mytv.ui.rememberLeanbackChildPadding
+import top.yogiczy.mytv.ui.screens.leanback.components.LeanbackPosterCard
+import top.yogiczy.mytv.ui.screens.leanback.home.components.POSTER_WALL_COLUMNS
 import top.yogiczy.mytv.ui.screens.leanback.toast.LeanbackToastState
 import top.yogiczy.mytv.ui.utils.handleLeanbackKeyEvents
-
-/** 遥控器软键盘按键：字母 + 数字，每行 9 个，上下左右即可移动焦点 */
-private val VOD_SEARCH_KEY_LIST = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".toList()
 
 /** 线路去重 key：与 VodMerger 归并阶段的去重口径保持一致 */
 private fun vodLineKey(item: VodItem): String =
     "${item.apiUrl}|${item.apiName}|${item.vodId}|${item.playUrl}"
+
+/** 纯字母/数字关键词：采集站只按中文片名检索，这类输入需要联想引导 */
+private fun String.isLatinInput(): Boolean =
+    isNotBlank() && all { it.isDigit() || it in 'a'..'z' || it in 'A'..'Z' }
+
+/** 纯字母输入且全网无结果时的固定引导文案 */
+private const val LATIN_EMPTY_HINT = "采集站仅支持中文片名搜索，请使用输入法输入中文或点选上方中文联想词"
 
 /**
  * 增量合并线路列表（边搜边出时使用）
@@ -91,25 +107,20 @@ private fun mergeLineSpeedList(
 }
 
 /**
- * 是否处于「拼音首字母」输入状态：只含软键盘能敲出的字母/数字
- * 中文片名（详情页带入或输入法输入）属于直接搜索，此时不再提示内置高频片名，
- * 避免那批固定片名被误认成本次搜索的结果
- */
-private fun String.isPinyinInput(): Boolean =
-    isNotBlank() && all { it.isDigit() || it in 'a'..'z' || it in 'A'..'Z' }
-
-/**
- * 点播聚合搜索界面
- * 输入关键词后并发搜索全部点播源，结果经归并后每部影片只显示一张卡片，
- * 选中卡片可查看该影片聚合到的全部线路，并按测速速率降序重排线路。
+ * 点播聚合搜索界面（现代 TV 极简搜索布局）
+ *
+ * 顶部只有「输入框 + 清空 + 搜索」一栏，输入统一交给系统输入法（搜狗 TV 输入法等），
+ * 页面内不再内置 A-Z/0-9 字母键盘；释放出的主区域在未搜索时展示搜索历史与推荐/联想词，
+ * 搜索时以海报网格流式展示归并结果，选中卡片后右侧展开线路面板。
  *
  * 从详情页带片名进入时：只用该片名搜索，并【按片名过滤】归并结果，
  * 避免采集站在关键词无命中时返回的默认片单被当成这部电影的结果。
  *
  * @param initialKeyword 进入界面时预填的关键词（从豆瓣详情页跳转时带上片名），非空时进入即自动搜索
- * @param extraTitles 本地已知的中文片名（豆瓣海报墙/收藏/历史），参与拼音首字母候选，方便遥控器输入
+ * @param extraTitles 本地已知的中文片名（豆瓣海报墙/收藏/历史），参与拼音首字母联想
  * @param onPlayVod 线路播放回调（为空表示当前界面没有播放器，只给出提示）
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LeanbackVodSearchScreen(
     modifier: Modifier = Modifier,
@@ -120,6 +131,8 @@ fun LeanbackVodSearchScreen(
     val childPadding = rememberLeanbackChildPadding()
     val coroutineScope = rememberCoroutineScope()
     val vodRepository = remember { VodRepository() }
+    val context = LocalContext.current
+    val view = LocalView.current
 
     var keyword by remember { mutableStateOf(initialKeyword) }
     var searching by remember { mutableStateOf(false) }
@@ -128,6 +141,13 @@ fun LeanbackVodSearchScreen(
     var lineList by remember { mutableStateOf<List<VodLineSpeed>>(emptyList()) }
     var testing by remember { mutableStateOf(false) }
     var playingLine by remember { mutableStateOf(false) }
+    // 是否已进入搜索态（决定主区域展示海报网格还是历史/推荐词）与线路面板开关
+    var searchStarted by remember { mutableStateOf(initialKeyword.isNotBlank()) }
+    var showLinePanel by remember { mutableStateOf(false) }
+
+    // 搜索历史与「收藏 + 观看历史」片名：SP/JSON 读取统一在 IO 线程，避免主线程解析
+    var historyList by remember { mutableStateOf(emptyList<String>()) }
+    var localRecordTitles by remember { mutableStateOf(emptyList<String>()) }
 
     // 当前搜索任务与它的关键词：同一关键词重复触发时直接忽略（防抖），换关键词时取消上一次
     var searchJob by remember { mutableStateOf<Job?>(null) }
@@ -135,49 +155,153 @@ fun LeanbackVodSearchScreen(
     // 首个结果到达时只自动聚焦一次，后续增量刷新不再抢焦点
     var hasAutoFocusedResult by remember { mutableStateOf(false) }
 
-    // 初始焦点明确落在软键盘第一个按键上，避免出现「按了没反应、看不见光标」
-    val firstKeyFocusRequester = remember { FocusRequester() }
-    // 中文输入框：按「中文输入」或方向键上移到这里即可调起系统输入法
-    val searchInputFocusRequester = remember { FocusRequester() }
-    // 搜索结果 / 线路列表的焦点锚点：搜索完成、进入线路时各用一次
+    // 焦点锚点：输入框 / 顶部搜索按钮（兜底）/ 内容区首个可点标签 / 首张海报 / 首条线路
+    val inputFocusRequester = remember { FocusRequester() }
+    val searchButtonFocusRequester = remember { FocusRequester() }
+    val firstChipFocusRequester = remember { FocusRequester() }
     val firstResultFocusRequester = remember { FocusRequester() }
     val firstLineFocusRequester = remember { FocusRequester() }
     var focusResultList by remember { mutableStateOf(false) }
     var focusLineList by remember { mutableStateOf(false) }
 
-    // 拼音首字母候选：内置高频影视词库 + 本地已知中文片名（豆瓣海报墙/收藏/历史）
-    // 只在「用软键盘敲字母」时才显示：关键词为空或已是中文片名（例如从详情页带片名进来）时
-    // 不再显示内置的那批固定片名，避免被误认成本次搜索的结果
-    val pinyinCandidates = remember(keyword, extraTitles) {
-        if (!keyword.isPinyinInput()) {
-            emptyList()
-        } else {
-            runCatching { VodSearchTitleIndex.suggest(keyword, extraTitles) }
-                .getOrDefault(emptyList())
+    // 输入法状态机：焦点落到输入框即拉起系统输入法；输入法收起后焦点平滑回落到内容区
+    val imeManager = remember {
+        runCatching {
+            context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        }.getOrNull()
+    }
+    var imeMode by remember { mutableStateOf(false) }
+    var pendingFocusRestore by remember { mutableStateOf(false) }
+    val imeVisible = WindowInsets.isImeVisible
+
+    /** 等一帧再拉起输入法：输入会话在文本框成为可编辑态之后才建立（真机验证过 80ms 有效） */
+    fun showIme() {
+        imeMode = true
+        coroutineScope.launch {
+            delay(80)
+            runCatching { imeManager?.showSoftInput(view, InputMethodManager.SHOW_IMPLICIT) }
         }
+    }
+
+    fun hideIme() {
+        imeMode = false
+        runCatching { imeManager?.hideSoftInputFromWindow(view.windowToken, 0) }
+    }
+
+    // 本机片名（收藏 + 观看历史）与调用方传入的海报墙片名合并为联想候选池
+    val suggestionTitles = remember(extraTitles, localRecordTitles) {
+        (extraTitles + localRecordTitles).map { it.trim() }.filter { it.isNotBlank() }.distinct()
+    }
+    val hotWords = remember { runCatching { VodSearchTitleIndex.suggest("") }.getOrDefault(emptyList()) }
+    val pinyinCandidates = remember(keyword, suggestionTitles) {
+        runCatching { VodSearchTitleIndex.suggest(keyword, suggestionTitles) }.getOrDefault(emptyList())
+    }
+    // 中文关键词没有首字母候选时回落热门推荐，保证「上方中文联想词」始终可点选
+    val suggestionList = pinyinCandidates.ifEmpty { hotWords }
+
+    /** 输入法收起后的焦点落点：内容区无任何可用项时兜底回顶部「搜索」按钮 */
+    fun focusRestoreTarget(): FocusRequester = when {
+        showLinePanel && lineList.isNotEmpty() -> firstLineFocusRequester
+        searchStarted && resultList.isNotEmpty() -> firstResultFocusRequester
+        // 搜索态只渲染联想词行，未搜索态才渲染历史行：按当前实际挂载的节点选锚点
+        searchStarted && suggestionList.isNotEmpty() -> firstChipFocusRequester
+        !searchStarted && (historyList.isNotEmpty() || suggestionList.isNotEmpty()) ->
+            firstChipFocusRequester
+
+        // 下方内容区暂时没有任何历史/联想词/结果卡片时兜底回顶部「搜索」按钮
+        else -> searchButtonFocusRequester
     }
 
     LaunchedEffect(Unit) {
-        runCatching { firstKeyFocusRequester.requestFocus() }
+        val (history, titles) = withContext(Dispatchers.IO) {
+            val loadedHistory = runCatching { VodSearchHistory.load() }.getOrDefault(emptyList())
+            val loadedTitles = runCatching {
+                (VodLocalRecordRepository.getFavoriteList() +
+                        VodLocalRecordRepository.getHistoryList()).map { it.name }
+            }.getOrDefault(emptyList())
+            loadedHistory to loadedTitles
+        }
+        historyList = history
+        localRecordTitles = titles.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+
+        // 无预填片名时进入页面即聚焦输入框并调起系统输入法；带片名进入只自动搜索，不弹输入法遮挡结果
+        if (initialKeyword.isBlank()) {
+            runCatching { inputFocusRequester.requestFocus() }
+            showIme()
+        }
     }
 
-    // 列表是懒加载的，节点要等布局后才存在：重试若干帧再交焦点，避免「请求早于节点挂载」而失效
-    LaunchedEffect(focusResultList, resultList.size) {
-        if (!focusResultList) return@LaunchedEffect
-        for (i in 0 until 6) {
-            if (runCatching { firstResultFocusRequester.requestFocus() }.isSuccess) break
-            delay(40)
+    // 输入法窗口自身收起（返回键被输入法消费）时也把焦点交还内容区
+    LaunchedEffect(imeVisible) {
+        if (imeVisible) {
+            imeMode = true
+        } else if (imeMode) {
+            imeMode = false
+            pendingFocusRestore = true
         }
-        focusResultList = false
     }
 
-    LaunchedEffect(focusLineList, lineList.size) {
-        if (!focusLineList) return@LaunchedEffect
-        for (i in 0 until 6) {
-            if (runCatching { firstLineFocusRequester.requestFocus() }.isSuccess) break
-            delay(40)
+    // 懒列表节点要等布局后才存在：重试若干帧再交焦点，避免「请求早于节点挂载」而失效
+    LaunchedEffect(
+        pendingFocusRestore, focusResultList, focusLineList,
+        historyList, suggestionList, resultList, lineList, showLinePanel,
+    ) {
+        if (pendingFocusRestore) {
+            if (imeVisible) return@LaunchedEffect
+            val target = focusRestoreTarget()
+            for (i in 0 until 6) {
+                if (runCatching { target.requestFocus() }.isSuccess) {
+                    pendingFocusRestore = false
+                    break
+                }
+                delay(40)
+            }
+            // 内容节点迟迟没挂载时也不能丢焦点：最终兜底回顶部「搜索」按钮
+            if (pendingFocusRestore) {
+                runCatching { searchButtonFocusRequester.requestFocus() }
+                pendingFocusRestore = false
+            }
         }
-        focusLineList = false
+
+        if (focusResultList && resultList.isNotEmpty()) {
+            for (i in 0 until 6) {
+                if (runCatching { firstResultFocusRequester.requestFocus() }.isSuccess) break
+                delay(40)
+            }
+            focusResultList = false
+        }
+
+        if (focusLineList && lineList.isNotEmpty()) {
+            for (i in 0 until 6) {
+                if (runCatching { firstLineFocusRequester.requestFocus() }.isSuccess) break
+                delay(40)
+            }
+            focusLineList = false
+        }
+    }
+
+    // 离开搜索页时收起系统输入法，避免输入法窗口残留在下一个界面抢走遥控器按键
+    DisposableEffect(Unit) {
+        onDispose { hideIme() }
+    }
+
+    /** 搜索历史写入（JSON 序列化在 IO，状态回写主线程） */
+    fun recordHistory(word: String) {
+        coroutineScope.launch {
+            val updated = withContext(Dispatchers.IO) {
+                runCatching { VodSearchHistory.record(word) }.getOrDefault(emptyList())
+            }
+            historyList = updated
+        }
+    }
+
+    fun clearHistory() {
+        coroutineScope.launch {
+            withContext(Dispatchers.IO) { runCatching { VodSearchHistory.clear() } }
+            historyList = emptyList()
+            // 清空历史后若内容区没有任何标签，焦点兜底回顶部搜索按钮
+            if (suggestionList.isEmpty()) runCatching { searchButtonFocusRequester.requestFocus() }
+        }
     }
 
     /** 选中一张影片卡片：展示该卡片聚合到的全部线路（未测速状态） */
@@ -190,24 +314,42 @@ fun LeanbackVodSearchScreen(
     /**
      * 触发一次聚合搜索（流式，边搜边出）：任一接口返回就先渲染可操作的结果，
      * 后续接口到达后再按「清洗后片名 + 年份」增量合并线路，全程后台线程，失败只提示不崩溃
-     * @param keywordOverride 显式指定的关键词（自动搜索时直接用传入片名，不依赖尚未生效的状态）
+     * @param keywordOverride 显式指定的关键词（自动搜索/点选词时直接用传入片名，不依赖尚未生效的状态）
      */
     fun search(keywordOverride: String? = null) {
-        val searchKeyword = (keywordOverride ?: keyword).trim()
-        if (searchKeyword.isEmpty()) {
+        val typedKeyword = (keywordOverride ?: keyword).trim()
+        if (typedKeyword.isEmpty()) {
             LeanbackToastState.I.showToast("请先输入搜索关键词")
+            runCatching { inputFocusRequester.requestFocus() }
             return
         }
+
+        // 纯字母输入：采集站只认中文片名，精确命中拼音首字母时优先引导到中文片名
+        val guided = if (typedKeyword.isLatinInput()) {
+            runCatching { VodSearchTitleIndex.bestMatch(typedKeyword, suggestionTitles) }.getOrNull()
+        } else {
+            null
+        }
+        val searchKeyword = guided ?: typedKeyword
+        if (guided != null) {
+            keyword = guided
+            LeanbackToastState.I.showToast("已按拼音首字母联想《$guided》搜索")
+        }
+
         // 防抖：同一关键词正在搜索时直接忽略，不重复发请求；换关键词则取消上一次重新开始
         if (searching && searchKeyword == searchingKeyword) return
 
         searchJob?.cancel()
         searching = true
         searchingKeyword = searchKeyword
+        searchStarted = true
+        showLinePanel = false
         resultList = emptyList()
         selectedItem = null
         lineList = emptyList()
         hasAutoFocusedResult = false
+        hideIme()
+        recordHistory(searchKeyword)
 
         searchJob = coroutineScope.launch {
             // 本次搜索收到的原始条目数（过滤前），用于「已过滤多少条无关结果」的提示
@@ -255,10 +397,10 @@ fun LeanbackVodSearchScreen(
                         resultList.firstOrNull()?.let { selectItem(it) }
                     }
 
-                    // 首个结果到达时才把焦点交给结果列表，只做一次；后续增量不再抢焦点
+                    // 首个结果到达时才把焦点交给结果网格，只做一次；后续增量不再抢焦点
                     if (!hasAutoFocusedResult && resultList.isNotEmpty()) {
                         hasAutoFocusedResult = true
-                        focusResultList = true
+                        if (!imeVisible) focusResultList = true
                     }
                 }
             } catch (ex: CancellationException) {
@@ -273,6 +415,14 @@ fun LeanbackVodSearchScreen(
                     if (resultList.isEmpty()) {
                         selectedItem = null
                         lineList = emptyList()
+                        // 空态也要保证遥控器有落点：优先上方联想词，否则回到顶部搜索按钮
+                        if (!imeVisible) {
+                            if (suggestionList.isNotEmpty()) {
+                                pendingFocusRestore = true
+                            } else {
+                                runCatching { searchButtonFocusRequester.requestFocus() }
+                            }
+                        }
                     }
 
                     // spider 加载失败、XML 规则站点不支持等只做提示，不影响本次其它点播源的归并结果
@@ -280,6 +430,7 @@ fun LeanbackVodSearchScreen(
                     val resultText = when {
                         resultList.isNotEmpty() -> "搜索完成：${resultList.size} 部影片"
                         rawCount > 0 -> "已过滤 $rawCount 条与《$searchKeyword》无关的结果"
+                        searchKeyword.isLatinInput() -> LATIN_EMPTY_HINT
                         else -> "未搜索到结果，可换一个关键词"
                     }
                     LeanbackToastState.I.showToast(
@@ -395,6 +546,13 @@ fun LeanbackVodSearchScreen(
         }
     }
 
+    /** 点选历史词 / 推荐词 / 联想词：填入中文片名并立即搜索 */
+    fun selectSuggestion(title: String) {
+        keyword = title
+        hideIme()
+        search(title)
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -410,150 +568,215 @@ fun LeanbackVodSearchScreen(
             modifier = Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            // 顶部简洁栏：输入框 + 清空 + 搜索；输入框聚焦即调起系统输入法
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text(text = "点播聚合搜索", style = MaterialTheme.typography.headlineSmall)
-                Text(
-                    text = if (searching) "正在并发搜索（已到 ${resultList.size} 部，先到的可直接操作）…"
-                    else "关键词：${keyword.ifBlank { "（可调起输入法输入中文，或敲字母匹配拼音首字母）" }}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                LeanbackVodSearchInputRow(
+                    modifier = Modifier.weight(1f),
+                    keyword = keyword,
+                    focusRequester = inputFocusRequester,
+                    onKeywordChange = { keyword = it },
+                    onFocusChange = { focused ->
+                        if (focused) {
+                            if (!imeMode) showIme()
+                        } else if (imeMode) {
+                            hideIme()
+                            pendingFocusRestore = true
+                        }
+                    },
+                    // 输入法已收起但焦点仍在输入框时，按「确定」可再次顺畅调起
+                    onImeRequest = { showIme() },
+                    onSearch = { search() },
                 )
-            }
-
-            // 中文输入：走系统输入法（电视自带拼音键盘），解决软键盘只有 A-Z/0-9 打不出中文片名的问题
-            LeanbackVodSearchInputRow(
-                keyword = keyword,
-                focusRequester = searchInputFocusRequester,
-                onKeywordChange = { keyword = it },
-                onSearch = { search() },
-            )
-
-            if (pinyinCandidates.isNotEmpty()) {
-                LeanbackVodSearchCandidateRow(
-                    title = if (keyword.isBlank()) "高频片名" else "拼音候选",
-                    candidates = pinyinCandidates,
-                    // 选中候选即把中文片名填入并立即搜索：一次确认即生效，不用再按「搜索」
-                    onSelect = { title ->
-                        keyword = title
-                        search(title)
+                LeanbackVodSearchChip(
+                    text = "清空",
+                    modifier = Modifier.width(100.dp).height(52.dp),
+                    onSelect = {
+                        keyword = ""
+                        searchStarted = false
+                        showLinePanel = false
+                        resultList = emptyList()
+                        selectedItem = null
+                        lineList = emptyList()
+                        searchJob?.cancel()
+                        searching = false
+                        LeanbackToastState.I.showToast("已清空搜索内容")
                     },
                 )
+                LeanbackVodSearchChip(
+                    text = if (searching) "搜索中…" else "搜索",
+                    modifier = Modifier.width(110.dp).height(52.dp),
+                    focusRequester = searchButtonFocusRequester,
+                    onSelect = { search() },
+                )
             }
 
-            LeanbackVodSearchKeyboard(
-                firstKeyFocusRequester = firstKeyFocusRequester,
-                onInput = { keyword += it },
-                onDelete = { keyword = keyword.dropLast(1) },
-                onClear = { keyword = "" },
-                onRequestIme = { runCatching { searchInputFocusRequester.requestFocus() } },
-                onSearch = { search() },
-            )
-
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(20.dp),
-            ) {
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(
-                        text = "搜索结果（${resultList.size} 部）",
-                        style = MaterialTheme.typography.titleSmall,
+            if (searchStarted) {
+                // 搜索态：上方保留一行中文联想词（纯字母空态时可直接点选改搜中文片名）
+                if (suggestionList.isNotEmpty()) {
+                    LeanbackVodSearchChipRow(
+                        title = if (keyword.isLatinInput()) "中文联想词（点选直接搜索）" else "热门推荐",
+                        candidates = suggestionList,
+                        firstChipFocusRequester = firstChipFocusRequester,
+                        onSelect = { selectSuggestion(it) },
                     )
-
-                    if (resultList.isEmpty()) {
-                        Text(
-                            text = when {
-                                searching -> "搜索中…任一接口返回即先展示，可稍候或直接选片"
-                                keyword.isNotBlank() ->
-                                    "未搜到与《${keyword.trim()}》匹配的片名（无关结果已过滤），可改关键词再搜"
-
-                                else -> "暂无结果，输入关键词后按「搜索」"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-
-                    TvLazyColumn(
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(vertical = 4.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        // 用「清洗片名 + 年份」作为稳定 key：增量插入新结果时焦点仍留在原来那张卡片上
-                        itemsIndexed(
-                            resultList,
-                            key = { _, item -> VodMerger.buildKey(item.name, item.year) },
-                        ) { index, item ->
-                            LeanbackVodSearchResultItem(
-                                item = item,
-                                isSelected = item == selectedItem,
-                                focusRequester = if (index == 0) firstResultFocusRequester else null,
-                                onSelect = {
-                                    // 确认键一次即进入下一步：有线路直接进线路列表，无线路明确提示
-                                    if (item.lineCount == 0) {
-                                        LeanbackToastState.I.showToast("《${item.name}》暂无可用线路")
-                                    } else {
-                                        selectItem(item, focusLines = true)
-                                    }
-                                },
-                            )
-                        }
-                    }
                 }
 
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    Column(modifier = Modifier.fillMaxSize()) {
                         Text(
-                            text = "线路列表（${lineList.size} 条，按速率降序）",
+                            text = "搜索结果（${resultList.size} 部${if (searching) "，持续到达中…" else ""}）",
                             style = MaterialTheme.typography.titleSmall,
                         )
-                        LeanbackVodSearchActionButton(
-                            text = if (testing) "测速中…" else "全部测速并排序",
-                            onSelect = { testAllLines() },
-                        )
+                        TvLazyVerticalGrid(
+                            columns = TvGridCells.Fixed(POSTER_WALL_COLUMNS),
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(top = 8.dp, bottom = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            // 「清洗片名 + 年份」稳定 key：流式插入新结果时焦点仍留在原来那张卡片上
+                            itemsIndexed(
+                                resultList,
+                                key = { _, item -> VodMerger.buildKey(item.name, item.year) },
+                            ) { index, item ->
+                                LeanbackPosterCard(
+                                    item = VodPosterItem(name = item.name, year = item.year, poster = item.poster),
+                                    focusRequester = if (index == 0) {
+                                        firstResultFocusRequester
+                                    } else {
+                                        remember { FocusRequester() }
+                                    },
+                                    // 首行按上回到顶部「搜索」按钮，避免焦点被困在海报网格里
+                                    onUpFromFirstRow = if (index < POSTER_WALL_COLUMNS) {
+                                        { runCatching { searchButtonFocusRequester.requestFocus() } }
+                                    } else {
+                                        null
+                                    },
+                                    onSelect = {
+                                        if (item.lineCount == 0) {
+                                            LeanbackToastState.I.showToast("《${item.name}》暂无可用线路")
+                                        } else {
+                                            selectItem(item, focusLines = true)
+                                            showLinePanel = true
+                                        }
+                                    },
+                                )
+                            }
+                        }
                     }
 
-                    if (selectedItem == null) {
+                    if (resultList.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .background(
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    shape = RoundedCornerShape(10.dp),
+                                )
+                                .padding(horizontal = 24.dp, vertical = 16.dp),
+                        ) {
+                            Text(
+                                text = when {
+                                    searching -> "搜索中…任一接口返回即先展示，可稍候或直接选片"
+                                    searchingKeyword.isLatinInput() -> LATIN_EMPTY_HINT
+                                    keyword.isNotBlank() ->
+                                        "未搜到与《${keyword.trim()}》匹配的片名（无关结果已过滤），可改关键词再搜"
+
+                                    else -> "暂无结果，输入关键词后按「搜索」"
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+
+                    // 线路面板：只在选中卡片后展开，可用「收起」按钮关闭，避免抢占返回键层级
+                    if (showLinePanel) {
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                .fillMaxHeight()
+                                .width(430.dp)
+                                .background(
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    shape = RoundedCornerShape(10.dp),
+                                )
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "线路列表（${lineList.size} 条，按速率降序）",
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 1,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                LeanbackVodSearchChip(
+                                    text = if (testing) "测速中…" else "全部测速并排序",
+                                    onSelect = { testAllLines() },
+                                )
+                                LeanbackVodSearchChip(
+                                    text = "收起",
+                                    onSelect = {
+                                        showLinePanel = false
+                                        focusResultList = true
+                                    },
+                                )
+                            }
+                            TvLazyColumn(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                // 线路同样用稳定 key：新线路只在末尾追加，已有线路的焦点与测速状态不受影响
+                                itemsIndexed(
+                                    lineList,
+                                    key = { _, line -> vodLineKey(line.item) },
+                                ) { index, line ->
+                                    LeanbackVodSearchLineItem(
+                                        index = index,
+                                        line = line,
+                                        isTesting = testing,
+                                        focusRequester = if (index == 0) firstLineFocusRequester else null,
+                                        // 确认键一次即播放：无直链时先补拉分集，仍无地址则明确提示原因
+                                        onSelect = { playLine(line) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                // 未搜索态：最近搜索历史（支持清空） + 热门/拼音联想推荐词标签
+                Column(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(18.dp),
+                ) {
+                    if (historyList.isNotEmpty()) {
+                        LeanbackVodSearchChipRow(
+                            title = "最近搜索（${historyList.size}）",
+                            candidates = historyList,
+                            firstChipFocusRequester = firstChipFocusRequester,
+                            onSelect = { selectSuggestion(it) },
+                            trailing = {
+                                LeanbackVodSearchChip(text = "清空", onSelect = { clearHistory() })
+                            },
+                        )
+                    }
+                    LeanbackVodSearchChipRow(
+                        title = if (keyword.isLatinInput()) "中文联想词（点选直接搜索）" else "热门推荐",
+                        candidates = suggestionList,
+                        firstChipFocusRequester = if (historyList.isEmpty()) firstChipFocusRequester else null,
+                        onSelect = { selectSuggestion(it) },
+                    )
+                    if (historyList.isEmpty() && suggestionList.isEmpty()) {
                         Text(
-                            text = "选择左侧影片后显示聚合线路",
+                            text = "暂无搜索历史与推荐词，按「搜索」或点输入框用中文片名搜索",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-
-                    TvLazyColumn(
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(vertical = 4.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        // 线路同样用稳定 key：新线路只在末尾追加，已有线路的焦点与测速状态不受影响
-                        itemsIndexed(
-                            lineList,
-                            key = { _, line -> vodLineKey(line.item) },
-                        ) { index, line ->
-                            LeanbackVodSearchLineItem(
-                                index = index,
-                                line = line,
-                                isTesting = testing,
-                                focusRequester = if (index == 0) firstLineFocusRequester else null,
-                                // 确认键一次即播放：无直链时先补拉分集，仍无地址则明确提示原因
-                                onSelect = { playLine(line) },
-                            )
-                        }
-                    }
                 }
             }
         }
@@ -561,76 +784,19 @@ fun LeanbackVodSearchScreen(
 }
 
 /**
- * 遥控器软键盘：字母数字 + 退格/清空/搜索
- * 全部按键可聚焦，焦点由 tv-material 按钮自带的高亮与缩放动画反馈
- */
-@Composable
-private fun LeanbackVodSearchKeyboard(
-    firstKeyFocusRequester: FocusRequester,
-    onInput: (String) -> Unit = {},
-    onDelete: () -> Unit = {},
-    onClear: () -> Unit = {},
-    onRequestIme: () -> Unit = {},
-    onSearch: () -> Unit = {},
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        VOD_SEARCH_KEY_LIST.chunked(9).forEachIndexed { rowIndex, rowKeys ->
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                rowKeys.forEachIndexed { keyIndex, key ->
-                    LeanbackVodSearchKeyButton(
-                        modifier = Modifier.weight(1f),
-                        text = key.toString(),
-                        focusRequester = if (rowIndex == 0 && keyIndex == 0) {
-                            firstKeyFocusRequester
-                        } else {
-                            remember { FocusRequester() }
-                        },
-                        onSelect = { onInput(key.toString()) },
-                    )
-                }
-            }
-        }
-
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            LeanbackVodSearchKeyButton(
-                modifier = Modifier.weight(1f),
-                text = "退格",
-                onSelect = onDelete,
-            )
-            LeanbackVodSearchKeyButton(
-                modifier = Modifier.weight(1f),
-                text = "清空",
-                onSelect = onClear,
-            )
-            // 焦点移到输入框即调起系统输入法，用电视自带拼音键盘输入中文片名
-            LeanbackVodSearchKeyButton(
-                modifier = Modifier.weight(1.4f),
-                text = "中文输入",
-                onSelect = onRequestIme,
-            )
-            LeanbackVodSearchKeyButton(
-                modifier = Modifier.weight(1.4f),
-                text = "搜索",
-                onSelect = onSearch,
-            )
-        }
-    }
-}
-
-/**
- * 搜索输入框：焦点进入即调起系统输入法
- * 输入法上的「搜索」动作与遥控器软键盘的「搜索」按钮等价，一次确认即开始搜索
+ * 搜索输入框：紧凑单行栏，焦点进入即调起系统输入法；输入法「搜索」动作与顶部按钮等价
  */
 @Composable
 private fun LeanbackVodSearchInputRow(
+    modifier: Modifier = Modifier,
     keyword: String,
     focusRequester: FocusRequester,
+    onFocusChange: (Boolean) -> Unit = {},
+    onImeRequest: () -> Unit = {},
     onKeywordChange: (String) -> Unit = {},
     onSearch: () -> Unit = {},
 ) {
     var isFocused by remember { mutableStateOf(false) }
-    val context = LocalContext.current
-    val view = LocalView.current
 
     BasicTextField(
         value = keyword,
@@ -642,23 +808,22 @@ private fun LeanbackVodSearchInputRow(
         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
         keyboardActions = KeyboardActions(onSearch = { onSearch() }),
-        modifier = Modifier
-            .fillMaxWidth()
+        modifier = modifier
             .height(52.dp)
             .focusRequester(focusRequester)
             .onFocusChanged { state ->
                 isFocused = state.isFocused
-                // 焦点落到输入框就主动拉起系统输入法，避免「聚在框里但敲不出字」的死角
-                if (state.isFocused) runCatching {
-                    val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE)
-                            as? InputMethodManager
-                    imm?.showSoftInput(view, InputMethodManager.SHOW_IMPLICIT)
-                }
+                onFocusChange(state.isFocused)
             }
+            .handleLeanbackKeyEvents(onSelect = onImeRequest)
             .border(
                 width = if (isFocused) 2.dp else 1.dp,
                 color = if (isFocused) MaterialTheme.colorScheme.primary
                 else MaterialTheme.colorScheme.outline,
+                shape = MaterialTheme.shapes.small,
+            )
+            .background(
+                color = MaterialTheme.colorScheme.surfaceVariant,
                 shape = MaterialTheme.shapes.small,
             )
             .padding(horizontal = 16.dp),
@@ -669,7 +834,7 @@ private fun LeanbackVodSearchInputRow(
             ) {
                 if (keyword.isEmpty()) {
                     Text(
-                        text = "按「确定」调起系统输入法，用拼音输入中文片名",
+                        text = "按「确定」调起输入法，输入中文片名或拼音首字母",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -681,30 +846,37 @@ private fun LeanbackVodSearchInputRow(
 }
 
 /**
- * 拼音首字母候选行：选中即填入中文片名并搜索
- * 候选项与软键盘按键同一套焦点规范（可聚焦 + 描边高亮 + 按下即触发）
+ * 可点选的词标签行（最近搜索 / 热门推荐 / 拼音联想共用）
+ * 标签统一走遥控器焦点规范：显式可聚焦 + 亮色描边高亮 + 确认键统一入口
  */
 @Composable
-private fun LeanbackVodSearchCandidateRow(
+private fun LeanbackVodSearchChipRow(
     title: String,
     candidates: List<String>,
+    modifier: Modifier = Modifier,
+    firstChipFocusRequester: FocusRequester? = null,
     onSelect: (String) -> Unit = {},
+    trailing: @Composable (() -> Unit)? = null,
 ) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(
-            text = "$title：",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-        )
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = "$title：",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+            )
+            trailing?.invoke()
+        }
 
         TvLazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(candidates) { candidate ->
-                LeanbackVodSearchCandidateChip(
+            itemsIndexed(candidates) { index, candidate ->
+                LeanbackVodSearchChip(
                     text = candidate,
+                    focusRequester = if (index == 0) firstChipFocusRequester else null,
                     onSelect = { onSelect(candidate) },
                 )
             }
@@ -712,9 +884,12 @@ private fun LeanbackVodSearchCandidateRow(
     }
 }
 
+/** 遥控器可直接点选的词标签 / 操作按钮 */
 @Composable
-private fun LeanbackVodSearchCandidateChip(
+private fun LeanbackVodSearchChip(
     text: String,
+    modifier: Modifier = Modifier.height(40.dp),
+    focusRequester: FocusRequester? = null,
     onSelect: () -> Unit = {},
 ) {
     var isFocused by remember { mutableStateOf(false) }
@@ -722,8 +897,9 @@ private fun LeanbackVodSearchCandidateChip(
     androidx.tv.material3.Button(
         onClick = { },
         shape = ButtonDefaults.shape(shape = MaterialTheme.shapes.small),
-        modifier = Modifier
-            .height(40.dp)
+        modifier = modifier
+            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+            .focusable()
             .onFocusChanged { isFocused = it.isFocused || it.hasFocus }
             .then(
                 if (isFocused) {
@@ -740,126 +916,6 @@ private fun LeanbackVodSearchCandidateChip(
     ) {
         androidx.tv.material3.Text(text = text, maxLines = 1)
     }
-}
-
-@Composable
-private fun RowScope.LeanbackVodSearchKeyButton(
-    modifier: Modifier = Modifier,
-    text: String,
-    focusRequester: FocusRequester = remember { FocusRequester() },
-    onSelect: () -> Unit = {},
-) {
-    var isFocused by remember { mutableStateOf(false) }
-
-    androidx.tv.material3.Button(
-        onClick = { },
-        shape = ButtonDefaults.shape(shape = MaterialTheme.shapes.small),
-        modifier = modifier
-            .height(40.dp)
-            .focusRequester(focusRequester)
-            .onFocusChanged { isFocused = it.isFocused || it.hasFocus }
-            .handleLeanbackKeyEvents(
-                onSelect = {
-                    if (isFocused) onSelect() else focusRequester.requestFocus()
-                },
-            ),
-    ) {
-        androidx.tv.material3.Text(text = text, maxLines = 1)
-    }
-}
-
-@Composable
-private fun LeanbackVodSearchActionButton(
-    modifier: Modifier = Modifier,
-    text: String,
-    onSelect: () -> Unit = {},
-) {
-    androidx.tv.material3.Button(
-        onClick = { },
-        shape = ButtonDefaults.shape(shape = MaterialTheme.shapes.small),
-        modifier = modifier
-            .height(36.dp)
-            .handleLeanbackKeyEvents(onSelect = onSelect),
-    ) {
-        androidx.tv.material3.Text(text = text, maxLines = 1)
-    }
-}
-
-/**
- * 归并后的影片卡片：片名 + 年份 + 线路数量
- * 卡片里含网盘站线路时加「网盘」角标：只是在信息上提示「这条来源的播放可能需要网盘授权」，
- * 不改变交互——确认键照常进入线路列表，起播时由播放链路按「线路级判定」决定是否弹说明面板。
- */
-@Composable
-private fun LeanbackVodSearchResultItem(
-    modifier: Modifier = Modifier,
-    item: VodAggregatedItem,
-    isSelected: Boolean,
-    focusRequester: FocusRequester? = null,
-    onSelect: () -> Unit = {},
-) {
-    var isFocused by remember { mutableStateOf(false) }
-
-    androidx.tv.material3.ListItem(
-        modifier = modifier
-            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
-            .onFocusChanged { isFocused = it.isFocused || it.hasFocus }
-            .then(
-                if (isFocused) {
-                    Modifier.border(
-                        width = 2.dp,
-                        color = MaterialTheme.colorScheme.primary,
-                        shape = MaterialTheme.shapes.small,
-                    )
-                } else {
-                    Modifier
-                }
-            )
-            .handleLeanbackKeyEvents(onSelect = onSelect),
-        selected = isSelected,
-        onClick = { },
-        headlineContent = {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (item.lines.any { it.pan.isPanSite }) {
-                    LeanbackVodPanTag()
-                }
-                androidx.tv.material3.Text(
-                    text = item.name,
-                    maxLines = if (isFocused) Int.MAX_VALUE else 1,
-                )
-            }
-        },
-        supportingContent = {
-            androidx.tv.material3.Text(
-                text = "${item.year.ifBlank { "年份未知" }} · ${item.lineCount} 条线路" +
-                        if (item.remarks.isBlank()) "" else " · ${item.remarks}",
-                maxLines = 1,
-            )
-        },
-    )
-}
-
-/**
- * 「网盘」角标（搜索结果卡片用）
- * 纯信息标签，不可聚焦、不参与焦点链：只是让用户一眼看出这张卡片里有网盘站来源
- */
-@Composable
-private fun LeanbackVodPanTag(modifier: Modifier = Modifier) {
-    androidx.tv.material3.Text(
-        modifier = modifier
-            .background(
-                color = MaterialTheme.colorScheme.primary,
-                shape = RoundedCornerShape(6.dp),
-            )
-            .padding(horizontal = 8.dp, vertical = 2.dp),
-        text = "网盘",
-        color = MaterialTheme.colorScheme.onPrimary,
-        style = MaterialTheme.typography.labelMedium,
-        maxLines = 1,
-    )
 }
 
 /**

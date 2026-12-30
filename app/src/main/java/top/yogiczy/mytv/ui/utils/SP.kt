@@ -134,6 +134,9 @@ object SP {
         /** 聚合搜索命中的中文片名词库（回流，用于遥控器拼音首字母检索「越用越准」） */
         VOD_SEARCH_LEARNED_TITLES,
 
+        /** 点播搜索历史关键词（JSON 字符串，最近搜索在前，由 VodSearchHistory 读写） */
+        VOD_SEARCH_HISTORY,
+
         /** ==================== 节目单 ==================== */
         /** 启用节目单 */
         EPG_ENABLE,
@@ -432,6 +435,11 @@ object SP {
             vodSearchLearnedTitles = transform(vodSearchLearnedTitles)
         }
     }
+
+    /** 点播搜索历史关键词（JSON 字符串，仅由 [top.yogiczy.mytv.data.repositories.vod.VodSearchHistory] 读写） */
+    var vodSearchHistoryJson: String
+        get() = sp.getString(KEY.VOD_SEARCH_HISTORY.name, "") ?: ""
+        set(value) = sp.edit().putString(KEY.VOD_SEARCH_HISTORY.name, value).apply()
 
     /** ==================== 节目单 ==================== */
     /** 启用节目单 */
