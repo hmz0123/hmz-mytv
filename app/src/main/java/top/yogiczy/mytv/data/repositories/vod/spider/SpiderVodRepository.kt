@@ -16,6 +16,8 @@ import top.yogiczy.mytv.data.entities.VodApi
 import top.yogiczy.mytv.data.entities.VodItem
 import top.yogiczy.mytv.data.repositories.vod.VodSiteIssue
 import top.yogiczy.mytv.data.repositories.vod.classifyVodSiteIssue
+import top.yogiczy.mytv.data.repositories.vod.parser.firstPlayUrl
+import top.yogiczy.mytv.data.repositories.vod.parser.sanitizePlayUrl
 import top.yogiczy.mytv.data.repositories.vod.parser.stripHtml
 import top.yogiczy.mytv.data.utils.Constants
 import top.yogiczy.mytv.ui.utils.SP
@@ -298,9 +300,6 @@ object SpiderVodRepository {
         }
     }
 
-    /** 播放地址串格式为「集数$地址#集数$地址」，抓取其中第一条 http 直链 */
-    private val playUrlRegex = Regex("https?://[^#\\s]+")
-
     /**
      * 解析 spider 返回的 list 结构，字段缺失/类型异常时逐条跳过
      */
@@ -324,7 +323,7 @@ object SpiderVodRepository {
                 apiUrl = api.url,
                 apiName = apiName,
                 vodId = obj.text("vod_id"),
-                playUrl = playUrlRegex.find(obj.text("vod_play_url"))?.value.orEmpty(),
+                playUrl = firstPlayUrl(obj.text("vod_play_url")),
                 sourceType = api.type,
                 spiderClass = api.spiderClass,
                 ext = api.ext,
@@ -350,7 +349,7 @@ object SpiderVodRepository {
                 ?: "line${groupIndex + 1}"
 
             group.split("#").forEach { entry ->
-                val url = entry.substringAfter("\$", "")
+                val url = sanitizePlayUrl(entry)
                 if (url.isBlank()) return@forEach
                 episodeList.add(
                     VodSpiderEpisode(

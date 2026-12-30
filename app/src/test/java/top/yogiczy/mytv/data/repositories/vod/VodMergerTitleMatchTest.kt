@@ -85,6 +85,17 @@ class VodMergerTitleMatchTest {
     }
 
     @Test
+    fun `书名号内的尾年被剥离后与干净片名同键`() {
+        assertEquals(VodMerger.cleanName("美丽人生"), VodMerger.cleanName("《美丽人生1997》"))
+        assertEquals(
+            VodMerger.buildKey("美丽人生", "1997"),
+            VodMerger.buildKey("《美丽人生1997》", "1997"),
+        )
+        assertEquals(VodMerger.cleanName("2012"), VodMerger.cleanName("《2012》"))
+        assertNotEquals(VodMerger.cleanName("2026央视春晚"), VodMerger.cleanName("央视春晚"))
+    }
+
+    @Test
     fun `前传 番外 特别篇 电影版与身份括号不会被剥离`() {
         val base = VodMerger.buildKey("流浪地球", "")
         listOf("流浪地球前传", "流浪地球番外篇", "流浪地球特别篇", "流浪地球电影版")

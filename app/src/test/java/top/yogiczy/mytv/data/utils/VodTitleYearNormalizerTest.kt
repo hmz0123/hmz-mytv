@@ -28,9 +28,9 @@ class VodTitleYearNormalizerTest {
     }
 
     @Test
-    fun `已有年份字段时不覆盖也不剥离片名`() {
+    fun `已有年份字段时年份不被覆盖但尾年仍从片名剥离`() {
         assertEquals(
-            "美丽人生1997" to "2010",
+            "美丽人生" to "2010",
             VodTitleYearNormalizer.splitTitleYear("美丽人生1997", "2010"),
         )
         assertEquals("美丽人生" to "1997", VodTitleYearNormalizer.splitTitleYear("美丽人生", "1997"))
@@ -45,6 +45,24 @@ class VodTitleYearNormalizerTest {
     }
 
     @Test
+    fun `书名号包裹的尾年在已有年份时也无条件剥离`() {
+        assertEquals("美丽人生" to "1997", VodTitleYearNormalizer.splitTitleYear("《美丽人生1997》"))
+        assertEquals(
+            "美丽人生" to "1997",
+            VodTitleYearNormalizer.splitTitleYear("《美丽人生1997》", "1997"),
+        )
+        assertEquals("美丽人生" to "2010", VodTitleYearNormalizer.splitTitleYear("《美丽人生1997》", "2010"))
+        assertEquals("美丽人生" to "1997", VodTitleYearNormalizer.splitTitleYear("「美丽人生 1997」", "1997"))
+    }
+
+    @Test
+    fun `书名号内的纯年份片名与非末尾年份不被误剥离`() {
+        assertEquals("2012" to "", VodTitleYearNormalizer.splitTitleYear("《2012》"))
+        assertEquals("1917" to "1917", VodTitleYearNormalizer.splitTitleYear("《1917》", "1917"))
+        assertEquals("2026央视春晚" to "", VodTitleYearNormalizer.splitTitleYear("《2026央视春晚》"))
+    }
+
+    @Test
     fun `收藏历史与续播的统一键不再因粘连年份分裂`() {
         assertEquals(
             VodPosterItem(name = "美丽人生", year = "1997").uniqueKey,
@@ -53,6 +71,15 @@ class VodTitleYearNormalizerTest {
         assertEquals(
             VodPosterItem(name = "美丽人生", year = "1997").uniqueKey,
             VodPosterItem(name = "美丽人生 1997").uniqueKey,
+        )
+        // 书名号 + 尾年（无论 year 是否已有）都与主片名同键
+        assertEquals(
+            VodPosterItem(name = "美丽人生", year = "1997").uniqueKey,
+            VodPosterItem(name = "《美丽人生1997》", year = "1997").uniqueKey,
+        )
+        assertEquals(
+            VodPosterItem(name = "美丽人生", year = "1997").uniqueKey,
+            VodPosterItem(name = "《美丽人生1997》").uniqueKey,
         )
         // 纯年份片名仍保持原键
         assertEquals("2012|", VodPosterItem(name = "2012").uniqueKey)

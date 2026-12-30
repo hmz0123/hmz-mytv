@@ -14,6 +14,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import top.yogiczy.mytv.AppGlobal
 import top.yogiczy.mytv.data.entities.VodItem
+import top.yogiczy.mytv.data.repositories.vod.parser.sanitizePlayUrl
 import top.yogiczy.mytv.data.utils.Constants
 import top.yogiczy.mytv.ui.utils.SP
 import top.yogiczy.mytv.utils.Logger
@@ -83,7 +84,9 @@ object VodSpeedTester {
      * 单线路测速：完整兜底，任何失败都折算成带原因的状态返回，绝不向上抛异常
      */
     suspend fun test(item: VodItem): VodLineSpeed = withContext(Dispatchers.IO) {
-        if (item.playUrl.isBlank()) {
+        // 测速前防御性清洗：隔离 $$$ 线路组与残留 $ 尾巴，避免拿脏地址发请求
+        val playUrl = sanitizePlayUrl(item.playUrl)
+        if (playUrl.isBlank()) {
             return@withContext VodLineSpeed(item = item, status = VodLineStatus.NO_URL)
         }
 
@@ -91,14 +94,14 @@ object VodSpeedTester {
             // 显式整体超时：m3u8 解析 + 分片采样都必须在这个预算内完成
             withTimeout(Constants.VOD_SPEED_TEST_LINE_TIMEOUT) {
                 AppGlobal.networkSemaphore.withPermit {
-                    val targetUrl = if (item.playUrl.isM3u8()) {
-                        resolveFirstSegment(item.playUrl)
+                    val targetUrl = if (playUrl.isM3u8()) {
+                        resolveFirstSegment(playUrl)
                             ?: return@withPermit VodLineSpeed(
                                 item = item,
                                 status = VodLineStatus.UNPARSABLE,
                             )
                     } else {
-                        item.playUrl
+                        playUrl
                     }
 
                     val speed = measureSpeed(targetUrl)

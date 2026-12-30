@@ -134,8 +134,8 @@ class MacCmsVodParser : VodParser {
                 apiUrl = api.url,
                 apiName = api.name,
                 vodId = obj.textOrEmpty("vod_id"),
-                // 搜索接口会带回播放地址串，取第一条直链供线路测速使用
-                playUrl = playUrlRegex.find(obj.textOrEmpty("vod_play_url"))?.value.orEmpty(),
+                // 搜索接口会带回播放地址串，取第一条直链供线路测速使用（先按 $$$ 隔离线路组）
+                playUrl = firstPlayUrl(obj.textOrEmpty("vod_play_url")),
                 // 详情/分集解析需要知道线路的接口格式
                 sourceType = api.type,
                 spiderClass = api.spiderClass,
@@ -145,9 +145,6 @@ class MacCmsVodParser : VodParser {
             )
         }
     }
-
-    /** 播放地址串格式为「集数$地址#集数$地址…」，直接抓取其中第一条 http 直链 */
-    private val playUrlRegex = Regex("https?://[^#\\s]+")
 
     /** 地址是否带有苹果CMS 接口特征 */
     private fun String.isMacCmsLike(): Boolean =

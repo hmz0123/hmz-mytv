@@ -87,6 +87,37 @@ internal fun JsonObject.intOrNull(key: String): Int? = when (val element = this[
 internal fun String.stripHtml(): String =
     replace(Regex("<[^>]+>"), "").replace("&nbsp;", " ").trim()
 
+/** 合法直链：从 http(s) 开始，遇到 `$` / `#` / 空白立即截断，隔离 $$$ 线路组粘连 */
+private val cleanPlayUrlRegex = Regex("^https?://[^#\\s$]+", RegexOption.IGNORE_CASE)
+
+/**
+ * 清洗单条播放地址：先去掉 `$$$` 之后的线路组与 `#` 之后的分集，
+ * 再兼容「集名$地址」格式，最后用 [cleanPlayUrlRegex] 截断残留的 `$` / `$$$` 尾巴。
+ * 只接受合法 HTTP(S) 直链，脏数据一律返回空串。
+ */
+fun sanitizePlayUrl(raw: String): String {
+    val firstGroup = raw.trim()
+        .substringBefore("\$\$\$")
+        .substringBefore('#')
+        .trim()
+    cleanPlayUrlRegex.find(firstGroup)?.value?.let { return it }
+    // 「第01集$https://...」这类集名前缀：去掉集名后再取一次
+    val withoutEpisodeName = if (firstGroup.contains('$')) {
+        firstGroup.substringAfter('$').trim()
+    } else {
+        firstGroup
+    }
+    return cleanPlayUrlRegex.find(withoutEpisodeName)?.value.orEmpty()
+}
+
+/**
+ * 取播放地址串里的首条直链（供搜索列表阶段测速/兜底起播使用）
+ * 顺序：`$$$` 取第一线路组 → `#` 取第一集 → [sanitizePlayUrl] 清洗 `$` 尾巴
+ */
+fun firstPlayUrl(vodPlayUrl: String): String = sanitizePlayUrl(
+    vodPlayUrl.substringBefore("\$\$\$").substringBefore('#')
+)
+
 /**
  * 解析苹果CMS 的播放地址串为「线路 + 分集」
  *
@@ -106,7 +137,8 @@ internal fun parseMacCmsPlayLines(
     return groupList.mapIndexedNotNull { groupIndex, group ->
         val episodes = group.split("#").mapIndexedNotNull { entryIndex, entry ->
             val name = entry.substringBefore("\$", "").trim()
-            val url = entry.substringAfter("\$", "").trim()
+            // 分集内也做一次防御性清洗，防止畸形 $$$ / $ 尾巴落进地址
+            val url = sanitizePlayUrl(entry)
             if (!url.isHttpUrl()) return@mapIndexedNotNull null
 
             VodEpisode(name = name.ifBlank { "第${entryIndex + 1}集" }, url = url)

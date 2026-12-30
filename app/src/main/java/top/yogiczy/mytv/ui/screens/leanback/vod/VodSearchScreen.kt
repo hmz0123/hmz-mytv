@@ -78,6 +78,7 @@ import top.yogiczy.mytv.data.repositories.vod.VodRepository
 import top.yogiczy.mytv.data.repositories.vod.VodSearchHistory
 import top.yogiczy.mytv.data.repositories.vod.VodSearchTitleIndex
 import top.yogiczy.mytv.data.repositories.vod.VodSourceRepository
+import top.yogiczy.mytv.data.repositories.vod.parser.sanitizePlayUrl
 import top.yogiczy.mytv.data.repositories.vod.VodSpeedTester
 import top.yogiczy.mytv.ui.rememberLeanbackChildPadding
 import top.yogiczy.mytv.ui.screens.leanback.components.LeanbackPosterCard
@@ -622,7 +623,10 @@ fun LeanbackVodSearchScreen(
                         playLine.name.contains(item.apiUrl, ignoreCase = true)
             }
             val episodes = matchedLine?.episodes.orEmpty()
-            val playUrl = item.playUrl.ifBlank { episodes.firstOrNull { it.url.isNotBlank() }?.url.orEmpty() }
+            // 起播前防御性清洗，杜绝 $$$ 线路组粘连的脏 URL 进入播放器
+            val playUrl = sanitizePlayUrl(
+                item.playUrl.ifBlank { episodes.firstOrNull { it.url.isNotBlank() }?.url.orEmpty() }
+            )
 
             playingLine = false
             if (playUrl.isBlank()) {

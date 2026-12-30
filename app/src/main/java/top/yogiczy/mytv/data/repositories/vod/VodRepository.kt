@@ -33,6 +33,7 @@ import top.yogiczy.mytv.data.entities.VodSourceLoadResult
 import top.yogiczy.mytv.data.entities.VodSourceType
 import top.yogiczy.mytv.data.repositories.FileCacheRepository
 import top.yogiczy.mytv.data.repositories.vod.parser.MacCmsVodParser
+import top.yogiczy.mytv.data.repositories.vod.parser.sanitizePlayUrl
 import top.yogiczy.mytv.data.repositories.vod.parser.VodParser
 import top.yogiczy.mytv.data.repositories.vod.parser.dedupKey
 import top.yogiczy.mytv.data.repositories.vod.spider.SpiderVodRepository
@@ -675,13 +676,15 @@ class VodRepository {
         }
 
         // 4. 兜底：详情接口拿不到分集时，把搜索阶段带回的首集直链当成单集线路，保证还能播
-        if (lineList.isEmpty() && item.playUrl.isNotBlank()) {
+        // 再做一次防御性清洗，避免 $$$ 线路组粘连的脏地址进入播放链路
+        val fallbackUrl = sanitizePlayUrl(item.playUrl)
+        if (lineList.isEmpty() && fallbackUrl.isNotBlank()) {
             return VodDetail(
                 item = item,
                 lines = listOf(
                     VodPlayLine(
                         name = item.apiName.ifBlank { "线路" },
-                        episodes = listOf(VodEpisode(name = "正片", url = item.playUrl)),
+                        episodes = listOf(VodEpisode(name = "正片", url = fallbackUrl)),
                         pan = item.pan,
                     )
                 ),

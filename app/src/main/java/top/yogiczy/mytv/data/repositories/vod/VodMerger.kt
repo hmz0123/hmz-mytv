@@ -82,7 +82,8 @@ object VodMerger {
      * 顺序：删除纯噪声括号 → 循环剥离画质/语言/集数后缀 → 去标点空白 → 季数身份归一 → 小写
      */
     fun cleanName(name: String): String {
-        var result = bracketRegex.replace(name.trim()) { match ->
+        // 先按统一口径剥书名号与末尾粘连年份，保证「《美丽人生1997》」与「美丽人生」同键
+        var result = bracketRegex.replace(VodTitleYearNormalizer.splitTitleYear(name).first.trim()) { match ->
             val inner = match.value.substring(1, match.value.length - 1).trim()
             // 含「番外」「前传」「特别篇」等身份词的括号原样保留
             if (inner.isEmpty() || pureNoiseBracketRegex.matchEntire(inner) != null) "" else match.value
