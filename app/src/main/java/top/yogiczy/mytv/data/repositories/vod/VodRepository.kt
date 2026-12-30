@@ -419,12 +419,16 @@ class VodRepository {
             } else {
                 itemList.filterNot { VodMerger.isExplanationEntry(it.name) }
             }
-            hitMap[VodSearchApiRanking.keyOf(api)] = filteredList.isNotEmpty()
             if (filteredList.isEmpty()) return
 
             // 归并与发送都在锁内完成，保证快照顺序与累积列表一致
             mergeMutex.withLock {
-                mergedItemList.addAll(filteredList)
+                // 双重拦截之二：入列前逐条复核标题/年份/形态，脏线路不进累积列表、
+                // 不污染命中统计与拼音词库回流
+                val acceptedList = VodMerger.acceptedSubLines(mergedItemList, filteredList)
+                hitMap[VodSearchApiRanking.keyOf(api)] = acceptedList.isNotEmpty()
+                if (acceptedList.isEmpty()) return@withLock
+                mergedItemList.addAll(acceptedList)
                 send(VodMerger.merge(mergedItemList))
             }
         }

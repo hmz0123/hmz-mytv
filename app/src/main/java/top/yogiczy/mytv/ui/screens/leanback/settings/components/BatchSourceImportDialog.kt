@@ -2,9 +2,7 @@ package top.yogiczy.mytv.ui.screens.leanback.settings.components
 
 import android.content.Context
 import android.view.inputmethod.InputMethodManager
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -34,8 +32,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -57,6 +53,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import top.yogiczy.mytv.data.repositories.BatchSourceImportResult
 import top.yogiczy.mytv.data.repositories.SourceBatchImporter
+import top.yogiczy.mytv.ui.theme.leanbackFocusHighlight
+import top.yogiczy.mytv.ui.theme.leanbackFocusOutline
+import top.yogiczy.mytv.ui.theme.leanbackFocusedContentColor
 import top.yogiczy.mytv.ui.screens.leanback.components.LeanbackActionButton
 import top.yogiczy.mytv.ui.screens.leanback.toast.LeanbackToastState
 
@@ -386,12 +385,8 @@ private fun BatchSourceTextField(
                 color = MaterialTheme.colorScheme.surfaceVariant,
                 shape = RoundedCornerShape(8.dp),
             )
-            .border(
-                width = 2.dp,
-                color = if (isFocused) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.outline,
-                shape = RoundedCornerShape(8.dp),
-            )
+            .leanbackFocusOutline(isFocused, RoundedCornerShape(8.dp))
+            .focusable()
             .padding(10.dp)
             .onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
@@ -439,27 +434,18 @@ private fun BatchSourceImeButton(
     onSelect: () -> Unit = {},
 ) {
     var isFocused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.06f else 1f,
-        label = "batchImeButtonScale",
-    )
     val active = isFocused || imeMode
 
     Box(
         modifier = modifier
-            .scale(scale)
             .size(48.dp)
-            .onFocusChanged { isFocused = it.isFocused }
-            .clip(RoundedCornerShape(8.dp))
             .background(
-                if (active) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.surfaceVariant
+                if (imeMode) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                else MaterialTheme.colorScheme.surfaceVariant,
+                RoundedCornerShape(8.dp),
             )
-            .border(
-                width = 2.dp,
-                color = if (isFocused) MaterialTheme.colorScheme.onPrimary else Color.Transparent,
-                shape = RoundedCornerShape(8.dp),
-            )
+            .onFocusChanged { isFocused = it.isFocused }
+            .leanbackFocusHighlight(isFocused, RoundedCornerShape(8.dp))
             .focusable()
             .onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
@@ -479,8 +465,7 @@ private fun BatchSourceImeButton(
         Icon(
             imageVector = Icons.Filled.Keyboard,
             contentDescription = "调起输入法",
-            tint = if (active) MaterialTheme.colorScheme.onPrimary
-            else MaterialTheme.colorScheme.onSurface,
+            tint = leanbackFocusedContentColor(isFocused, MaterialTheme.colorScheme.onSurface),
         )
     }
 }
@@ -533,26 +518,13 @@ private fun BatchSourceKeyButton(
     onNavigate: (Key) -> Boolean = { false },
 ) {
     var isFocused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.08f else 1f,
-        label = "batchKeyScale",
-    )
 
     Box(
         modifier = modifier
-            .scale(scale)
+            .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(6.dp))
             .focusRequester(focusRequester)
             .onFocusChanged { isFocused = it.isFocused }
-            .clip(RoundedCornerShape(6.dp))
-            .background(
-                if (isFocused) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.surfaceVariant
-            )
-            .border(
-                width = 2.dp,
-                color = if (isFocused) MaterialTheme.colorScheme.onPrimary else Color.Transparent,
-                shape = RoundedCornerShape(6.dp),
-            )
+            .leanbackFocusHighlight(isFocused, RoundedCornerShape(6.dp))
             .focusable()
             .onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
@@ -572,8 +544,7 @@ private fun BatchSourceKeyButton(
         Text(
             text = text,
             style = MaterialTheme.typography.labelMedium,
-            color = if (isFocused) MaterialTheme.colorScheme.onPrimary
-            else MaterialTheme.colorScheme.onSurface,
+            color = leanbackFocusedContentColor(isFocused, MaterialTheme.colorScheme.onSurface),
             maxLines = 1,
         )
     }

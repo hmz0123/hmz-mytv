@@ -5,7 +5,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 
 private val darkColorScheme
     @Composable get() = darkColorScheme(
@@ -32,6 +35,30 @@ private val darkColorScheme
         errorContainer = Color(0xFF93000A),
         onErrorContainer = Color(0xFFFFB4AB),
     )
+
+/**
+ * 全局 TV 焦点高亮视觉 token（唯一真源）
+ * 所有可聚焦控件的高亮底色、发光色、描边、微缩放与动画时长都从这里取值，
+ * 新增交互控件只能复用 [leanbackFocusHighlight] / [leanbackFocusOutline]，禁止自行拼装焦点样式。
+ */
+data class LeanbackFocusTokens(
+    val fill: Color,
+    val glow: Color,
+    val border: Color,
+    val outlineWidth: Dp = 2.dp,
+    val glowWidth: Dp = 6.dp,
+    val scale: Float = 1.05f,
+    val animationMs: Int = 150,
+)
+
+/** 默认 token 与暗色主题主色一致；LeanbackTheme 内再按实际色板提供一次 */
+val LocalLeanbackFocusTokens = staticCompositionLocalOf {
+    LeanbackFocusTokens(
+        fill = Color(0xFFA8C8FF),
+        glow = Color(0xFFA8C8FF),
+        border = Color(0xFF003062),
+    )
+}
 
 @Composable
 fun LeanbackTheme(
@@ -69,6 +96,12 @@ fun LeanbackTheme(
             CompositionLocalProvider(
                 LocalContentColor provides MaterialTheme.colorScheme.onBackground,
                 androidx.tv.material3.LocalContentColor provides androidx.tv.material3.MaterialTheme.colorScheme.onBackground,
+                LocalLeanbackFocusTokens provides LeanbackFocusTokens(
+                    fill = MaterialTheme.colorScheme.primary,
+                    glow = MaterialTheme.colorScheme.primary,
+                    // 描边/聚焦态文字用 onPrimary（深蓝），在浅蓝主色填充上有足够对比度
+                    border = MaterialTheme.colorScheme.onPrimary,
+                ),
             ) {
                 content()
             }

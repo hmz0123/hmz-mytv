@@ -26,9 +26,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -51,6 +50,8 @@ import top.yogiczy.mytv.data.utils.Constants
 import top.yogiczy.mytv.ui.rememberLeanbackChildPadding
 import top.yogiczy.mytv.ui.screens.leanback.main.components.LiveChannelLocator
 import top.yogiczy.mytv.ui.theme.LeanbackTheme
+import top.yogiczy.mytv.ui.theme.leanbackFocusHighlight
+import top.yogiczy.mytv.ui.theme.leanbackFocusedContentColor
 import top.yogiczy.mytv.ui.utils.handleLeanbackKeyEvents
 import kotlin.math.max
 
@@ -361,18 +362,15 @@ private fun ChannelListGroupRow(
     onFocusedRow: (String) -> Unit,
 ) {
     val focusRequester = rememberRowFocusRequester(isFocused)
-    val background = if (isFocused) MaterialTheme.colorScheme.onBackground
-    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
-    val contentColor = if (isFocused) MaterialTheme.colorScheme.background
-    else MaterialTheme.colorScheme.onBackground
+    val background = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+    val contentColor = leanbackFocusedContentColor(isFocused, MaterialTheme.colorScheme.onBackground)
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 2.dp)
-            .scale(if (isFocused) 1.03f else 1f)
-            .clip(RoundedCornerShape(8.dp))
-            .background(background)
+            .background(background, RoundedCornerShape(8.dp))
+            .leanbackFocusHighlight(isFocused, RoundedCornerShape(8.dp))
             .focusable()
             .focusRequester(focusRequester)
             .onFocusChanged { if (it.isFocused) onFocusedRow(row.key) }
@@ -409,18 +407,15 @@ private fun ChannelListChannelRow(
     onFocusedRow: (String) -> Unit,
 ) {
     val focusRequester = rememberRowFocusRequester(isFocused)
-    val background = if (isFocused) MaterialTheme.colorScheme.onBackground
-    else MaterialTheme.colorScheme.background.copy(alpha = 0.5f)
-    val contentColor = if (isFocused) MaterialTheme.colorScheme.background
-    else MaterialTheme.colorScheme.onBackground
+    val background = MaterialTheme.colorScheme.background.copy(alpha = 0.5f)
+    val contentColor = leanbackFocusedContentColor(isFocused, MaterialTheme.colorScheme.onBackground)
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 2.dp)
-            .scale(if (isFocused) 1.03f else 1f)
-            .clip(RoundedCornerShape(8.dp))
-            .background(background)
+            .background(background, RoundedCornerShape(8.dp))
+            .leanbackFocusHighlight(isFocused, RoundedCornerShape(8.dp))
             .focusable()
             .focusRequester(focusRequester)
             .onFocusChanged { if (it.isFocused) onFocusedRow(row.key) }

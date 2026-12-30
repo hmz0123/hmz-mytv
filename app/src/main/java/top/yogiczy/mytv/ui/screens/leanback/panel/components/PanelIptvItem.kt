@@ -1,7 +1,7 @@
 package top.yogiczy.mytv.ui.screens.leanback.panel.components
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,12 +27,12 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import androidx.tv.material3.Border
-import androidx.tv.material3.CardDefaults
 import top.yogiczy.mytv.data.entities.EpgProgramme
 import top.yogiczy.mytv.data.entities.EpgProgramme.Companion.progress
 import top.yogiczy.mytv.data.entities.Iptv
 import top.yogiczy.mytv.ui.theme.LeanbackTheme
+import top.yogiczy.mytv.ui.theme.leanbackFocusHighlight
+import top.yogiczy.mytv.ui.theme.leanbackFocusedContentColor
 import top.yogiczy.mytv.ui.utils.handleLeanbackKeyEvents
 
 @Composable
@@ -62,16 +62,18 @@ fun LeanbackPanelIptvItem(
         }
     }
 
-    androidx.tv.material3.Card(
-        onClick = { },
+    Box(
         modifier = modifier
             .width(130.dp)
             .height(54.dp)
+            .background(MaterialTheme.colorScheme.background.copy(alpha = 0.8f))
             .focusRequester(focusRequester)
             .onFocusChanged {
                 isFocused = it.isFocused || it.hasFocus
                 if (isFocused) onFocused()
             }
+            .leanbackFocusHighlight(isFocused)
+            .focusable()
             .handleLeanbackKeyEvents(
                 onSelect = {
                     if (isFocused) onIptvSelected()
@@ -86,21 +88,8 @@ fun LeanbackPanelIptvItem(
                     else focusRequester.requestFocus()
                 }
             ),
-        colors = CardDefaults.colors(
-            containerColor = Color.Transparent,
-        ),
-        border = CardDefaults.border(
-            focusedBorder = Border(
-                border = BorderStroke(width = 1.dp, color = MaterialTheme.colorScheme.onBackground),
-            ),
-        ),
     ) {
-        Box(
-            modifier = Modifier.background(
-                color = if (isFocused) MaterialTheme.colorScheme.onBackground
-                else MaterialTheme.colorScheme.background.copy(alpha = 0.8f),
-            ),
-        ) {
+        Box(modifier = Modifier.fillMaxSize()) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -111,8 +100,7 @@ fun LeanbackPanelIptvItem(
                     text = iptv.name,
                     style = MaterialTheme.typography.bodyLarge,
                     maxLines = 1,
-                    color = if (isFocused) MaterialTheme.colorScheme.background
-                    else MaterialTheme.colorScheme.onBackground,
+                    color = leanbackFocusedContentColor(isFocused, MaterialTheme.colorScheme.onBackground),
                 )
 
                 Text(
@@ -120,8 +108,7 @@ fun LeanbackPanelIptvItem(
                     style = MaterialTheme.typography.labelSmall,
                     maxLines = 1,
                     modifier = Modifier.alpha(0.8f),
-                    color = if (isFocused) MaterialTheme.colorScheme.background
-                    else MaterialTheme.colorScheme.onBackground,
+                    color = leanbackFocusedContentColor(isFocused, MaterialTheme.colorScheme.onBackground),
                 )
             }
 
@@ -133,8 +120,10 @@ fun LeanbackPanelIptvItem(
                         .fillMaxWidth(currentProgramme.progress())
                         .height(3.dp)
                         .background(
-                            if (isFocused) MaterialTheme.colorScheme.surface.copy(alpha = 0.9f)
-                            else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f)
+                            leanbackFocusedContentColor(
+                                isFocused,
+                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f),
+                            )
                         ),
                 )
             }

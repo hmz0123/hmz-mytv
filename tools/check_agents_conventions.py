@@ -14,6 +14,10 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 WORKFLOWS = sorted((ROOT / ".github" / "workflows").glob("*.yml"))
 CONSTANTS = ROOT / "app/src/main/java/top/yogiczy/mytv/data/utils/Constants.kt"
+LEANBACK = ROOT / "app/src/main/java/top/yogiczy/mytv/ui/screens/leanback"
+UI = ROOT / "app/src/main/java/top/yogiczy/mytv/ui"
+# 全屏播放器画面本身是焦点锚点，不能叠加高亮底色/描边，豁免「必须引用焦点底座」检查
+FOCUS_BASE_EXEMPT = {"main/components/MainContent.kt"}
 
 
 class AgentsConventionsTests(unittest.TestCase):
@@ -74,6 +78,42 @@ class AgentsConventionsTests(unittest.TestCase):
             "LIVE_STALL_TIMEOUT = 4000L",
         ):
             self.assertIn(anchor, text, f"Constants.kt 缺少关键常量 {anchor}")
+
+    def test_global_focus_highlight_base(self):
+        # 全局统一 TV 焦点高亮底座：唯一真源必须存在，且新增可聚焦控件必须复用
+        focus_style = (UI / "theme/FocusStyle.kt").read_text(encoding="utf-8")
+        for anchor in (
+            "fun Modifier.leanbackFocusHighlight",
+            "fun Modifier.leanbackFocusOutline",
+            "LocalLeanbackFocusTokens",
+        ):
+            self.assertIn(anchor, focus_style, f"FocusStyle.kt 缺少 {anchor}")
+        self.assertIn(
+            "LocalLeanbackFocusTokens",
+            (UI / "theme/LeanbackTheme.kt").read_text(encoding="utf-8"),
+        )
+        self.assertIn(
+            "fun Modifier.leanbackFocusTarget",
+            (UI / "utils/ModifierUtils.kt").read_text(encoding="utf-8"),
+        )
+
+        shared = ("leanbackFocusHighlight", "leanbackFocusOutline", "leanbackFocusTarget")
+        for path in sorted(LEANBACK.rglob("*.kt")):
+            text = path.read_text(encoding="utf-8")
+            rel = str(path.relative_to(LEANBACK)).replace("\\", "/")
+            if ".focusable()" in text and rel not in FOCUS_BASE_EXEMPT:
+                self.assertTrue(
+                    any(name in text for name in shared),
+                    f"{rel} 的可聚焦控件未复用全局焦点高亮底座",
+                )
+            # 禁止残留手写焦点 border/scale 造成双重描边或底色叠加
+            for lineno, line in enumerate(text.splitlines(), 1):
+                self.assertIsNone(
+                    re.search(r"\.scale\(if \(isFocused|\.scale\(scale\)", line),
+                    f"{rel}:{lineno} 禁止手写焦点缩放，请用全局焦点底座",
+                )
+                if ".border(" in line and "leanbackFocus" not in text:
+                    self.fail(f"{rel}:{lineno} 禁止手写焦点描边，请用全局焦点底座")
 
     def test_security_guards_present(self):
         checks = {

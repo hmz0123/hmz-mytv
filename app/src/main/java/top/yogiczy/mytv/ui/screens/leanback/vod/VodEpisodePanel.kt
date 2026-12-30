@@ -1,8 +1,6 @@
 package top.yogiczy.mytv.ui.screens.leanback.vod
 
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,7 +25,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -47,6 +44,8 @@ import top.yogiczy.mytv.data.repositories.vod.VodLineSwitchPlanner
 import top.yogiczy.mytv.ui.rememberLeanbackChildPadding
 import top.yogiczy.mytv.ui.screens.leanback.components.LeanbackActionButton
 import top.yogiczy.mytv.ui.screens.leanback.main.components.formatSpeed
+import top.yogiczy.mytv.ui.theme.leanbackFocusHighlight
+import top.yogiczy.mytv.ui.theme.leanbackFocusedContentColor
 import top.yogiczy.mytv.ui.utils.handleLeanbackKeyEvents
 
 /** 选集面板每行集数 */
@@ -344,34 +343,20 @@ private fun LeanbackVodPanelEpisodeItem(
     onSelect: () -> Unit,
 ) {
     var isFocused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.05f else 1f,
-        label = "vodPanelEpisodeScale",
-    )
+    val shape = RoundedCornerShape(8.dp)
 
     Box(
         modifier = Modifier
             .height(52.dp)
-            .scale(scale)
+            // 常规/播放态底色（非焦点样式），聚焦由统一修饰器覆盖
+            .background(
+                if (isPlaying) MaterialTheme.colorScheme.surfaceVariant
+                else MaterialTheme.colorScheme.surface,
+                shape,
+            )
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
             .onFocusChanged { isFocused = it.isFocused }
-            .clip(RoundedCornerShape(8.dp))
-            .background(
-                when {
-                    isFocused -> MaterialTheme.colorScheme.primary
-                    isPlaying -> MaterialTheme.colorScheme.surfaceVariant
-                    else -> MaterialTheme.colorScheme.surface
-                }
-            )
-            .border(
-                width = 2.dp,
-                color = when {
-                    isFocused -> MaterialTheme.colorScheme.onPrimary
-                    isPlaying -> MaterialTheme.colorScheme.primary
-                    else -> Color.Transparent
-                },
-                shape = RoundedCornerShape(8.dp),
-            )
+            .leanbackFocusHighlight(isFocused, shape)
             .focusable()
             .handleLeanbackKeyEvents(onSelect = onSelect)
             .padding(horizontal = 12.dp),
@@ -380,8 +365,7 @@ private fun LeanbackVodPanelEpisodeItem(
         Text(
             text = if (isPlaying) "▍$text" else text,
             style = MaterialTheme.typography.bodyMedium,
-            color = if (isFocused) MaterialTheme.colorScheme.onPrimary
-            else MaterialTheme.colorScheme.onSurface,
+            color = leanbackFocusedContentColor(isFocused, MaterialTheme.colorScheme.onSurface),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )

@@ -1,8 +1,6 @@
 package top.yogiczy.mytv.ui.screens.leanback.home
 
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -39,8 +37,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -63,6 +59,8 @@ import top.yogiczy.mytv.ui.screens.leanback.toast.LeanbackToastState
 import top.yogiczy.mytv.ui.screens.leanback.vod.LeanbackVodDetailScreen
 import top.yogiczy.mytv.ui.screens.leanback.vod.LeanbackVodRecordScreen
 import top.yogiczy.mytv.ui.screens.leanback.vod.LeanbackVodSearchScreen
+import top.yogiczy.mytv.ui.theme.leanbackFocusHighlight
+import top.yogiczy.mytv.ui.theme.leanbackFocusedContentColor
 import top.yogiczy.mytv.ui.utils.handleLeanbackKeyEvents
 
 /** 首页一级路由（直播由 LeanbackApp 切换到现有播放器界面，不在此枚举内） */
@@ -413,43 +411,26 @@ private fun LeanbackHomeToolbarItemView(
     onSelect: () -> Unit,
 ) {
     var isFocused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.08f else 1f,
-        label = "toolbarItemScale",
-    )
+    val shape = RoundedCornerShape(50)
 
-    val contentColor = when {
-        isFocused -> MaterialTheme.colorScheme.onPrimary
-        selected -> MaterialTheme.colorScheme.primary
-        else -> MaterialTheme.colorScheme.onBackground
-    }
+    val contentColor = leanbackFocusedContentColor(
+        isFocused,
+        if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground,
+    )
 
     Row(
         modifier = Modifier
             .padding(vertical = 6.dp)
-            .scale(scale)
+            .background(
+                if (selected) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent,
+                shape,
+            )
             .focusRequester(focusRequester)
             .onFocusChanged {
                 isFocused = it.isFocused
                 if (it.isFocused) onFocused()
             }
-            .clip(RoundedCornerShape(50))
-            .background(
-                when {
-                    isFocused -> MaterialTheme.colorScheme.primary
-                    selected -> MaterialTheme.colorScheme.surfaceVariant
-                    else -> Color.Transparent
-                }
-            )
-            .border(
-                width = 2.dp,
-                color = when {
-                    isFocused -> MaterialTheme.colorScheme.onPrimary
-                    selected -> MaterialTheme.colorScheme.primary
-                    else -> Color.Transparent
-                },
-                shape = RoundedCornerShape(50),
-            )
+            .leanbackFocusHighlight(isFocused, shape)
             .focusable()
             .handleLeanbackKeyEvents(onSelect = onSelect)
             .padding(horizontal = 18.dp, vertical = 10.dp),

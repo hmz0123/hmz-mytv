@@ -1,8 +1,6 @@
 package top.yogiczy.mytv.ui.screens.leanback.home.components
 
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,8 +23,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
@@ -44,6 +40,8 @@ import top.yogiczy.mytv.data.entities.VodPosterItem
 import top.yogiczy.mytv.data.repositories.douban.DoubanChartCategory
 import top.yogiczy.mytv.ui.screens.leanback.components.LeanbackActionButton
 import top.yogiczy.mytv.ui.screens.leanback.components.LeanbackPosterCard
+import top.yogiczy.mytv.ui.theme.leanbackFocusHighlight
+import top.yogiczy.mytv.ui.theme.leanbackFocusedContentColor
 import top.yogiczy.mytv.ui.utils.PosterImageLoader
 import top.yogiczy.mytv.ui.utils.handleLeanbackKeyEvents
 
@@ -171,14 +169,14 @@ private fun LeanbackCategoryChip(
     onUp: () -> Unit,
 ) {
     var isFocused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.05f else 1f,
-        label = "categoryChipScale",
-    )
+    val shape = RoundedCornerShape(8.dp)
 
     Box(
         modifier = Modifier
-            .scale(scale)
+            .background(
+                if (selected) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent,
+                shape,
+            )
             .onFocusChanged {
                 isFocused = it.isFocused
                 if (it.isFocused) onFocused()
@@ -191,23 +189,7 @@ private fun LeanbackCategoryChip(
                     false
                 }
             }
-            .clip(RoundedCornerShape(8.dp))
-            .background(
-                when {
-                    isFocused -> MaterialTheme.colorScheme.primary
-                    selected -> MaterialTheme.colorScheme.surfaceVariant
-                    else -> Color.Transparent
-                }
-            )
-            .border(
-                width = 2.dp,
-                color = when {
-                    isFocused -> MaterialTheme.colorScheme.onPrimary
-                    selected -> MaterialTheme.colorScheme.primary
-                    else -> Color.Transparent
-                },
-                shape = RoundedCornerShape(8.dp),
-            )
+            .leanbackFocusHighlight(isFocused, shape)
             .focusable()
             .handleLeanbackKeyEvents(onSelect = onSelect)
             .padding(horizontal = 16.dp, vertical = 8.dp),
@@ -216,11 +198,10 @@ private fun LeanbackCategoryChip(
         Text(
             text = text,
             style = MaterialTheme.typography.titleSmall,
-            color = when {
-                isFocused -> MaterialTheme.colorScheme.onPrimary
-                selected -> MaterialTheme.colorScheme.primary
-                else -> MaterialTheme.colorScheme.onSurface
-            },
+            color = leanbackFocusedContentColor(
+                isFocused,
+                if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+            ),
             maxLines = 1,
         )
     }

@@ -3,7 +3,6 @@ package top.yogiczy.mytv.ui.screens.leanback.vod
 import android.content.Context
 import android.view.inputmethod.InputMethodManager
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
@@ -59,7 +58,6 @@ import androidx.tv.foundation.lazy.grid.rememberTvLazyGridState
 import androidx.tv.foundation.lazy.list.TvLazyColumn
 import androidx.tv.foundation.lazy.list.TvLazyRow
 import androidx.tv.foundation.lazy.list.itemsIndexed
-import androidx.tv.material3.ButtonDefaults
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -81,6 +79,9 @@ import top.yogiczy.mytv.data.repositories.vod.VodSourceRepository
 import top.yogiczy.mytv.data.repositories.vod.parser.sanitizePlayUrl
 import top.yogiczy.mytv.data.repositories.vod.VodSpeedTester
 import top.yogiczy.mytv.ui.rememberLeanbackChildPadding
+import top.yogiczy.mytv.ui.theme.leanbackFocusHighlight
+import top.yogiczy.mytv.ui.theme.leanbackFocusOutline
+import top.yogiczy.mytv.ui.theme.leanbackFocusedContentColor
 import top.yogiczy.mytv.ui.screens.leanback.components.LeanbackPosterCard
 import top.yogiczy.mytv.ui.screens.leanback.components.LeanbackPosterImage
 import top.yogiczy.mytv.ui.screens.leanback.home.components.POSTER_WALL_COLUMNS
@@ -911,16 +912,13 @@ private fun LeanbackVodSearchInputRow(
                 onFocusChange(state.isFocused)
             }
             .handleLeanbackKeyEvents(onSelect = onImeRequest)
-            .border(
-                width = if (isFocused) 2.dp else 1.dp,
-                color = if (isFocused) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.outline,
-                shape = MaterialTheme.shapes.small,
-            )
             .background(
                 color = MaterialTheme.colorScheme.surfaceVariant,
                 shape = MaterialTheme.shapes.small,
             )
+            // 不遮挡输入内容：仅发光描边 + 微缩放，由全局焦点底座驱动
+            .leanbackFocusOutline(isFocused, MaterialTheme.shapes.small)
+            .focusable()
             .padding(horizontal = 16.dp),
         decorationBox = { innerTextField ->
             Box(
@@ -994,13 +992,12 @@ private fun LeanbackVodSearchChip(
     onSelect: () -> Unit = {},
 ) {
     var isFocused by remember { mutableStateOf(false) }
+    val shape = MaterialTheme.shapes.small
 
-    androidx.tv.material3.Button(
-        onClick = { },
-        shape = ButtonDefaults.shape(shape = MaterialTheme.shapes.small),
+    Box(
         modifier = modifier
+            .background(MaterialTheme.colorScheme.surfaceVariant, shape)
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
-            .focusable()
             .focusProperties {
                 up?.let { this.up = it }
                 down?.let { this.down = it }
@@ -1023,20 +1020,18 @@ private fun LeanbackVodSearchChip(
                     else -> false
                 }
             }
-            .then(
-                if (isFocused) {
-                    Modifier.border(
-                        width = 2.dp,
-                        color = MaterialTheme.colorScheme.onPrimary,
-                        shape = MaterialTheme.shapes.small,
-                    )
-                } else {
-                    Modifier
-                }
-            )
+            // 唯一视觉高亮源：主色填充 + 发光描边 + 微缩放
+            .leanbackFocusHighlight(isFocused, shape)
+            .focusable()
+            .padding(horizontal = 16.dp, vertical = 8.dp)
             .handleLeanbackKeyEvents(onSelect = onSelect),
+        contentAlignment = Alignment.Center,
     ) {
-        androidx.tv.material3.Text(text = text, maxLines = 1)
+        Text(
+            text = text,
+            maxLines = 1,
+            color = leanbackFocusedContentColor(isFocused, MaterialTheme.colorScheme.onSurface),
+        )
     }
 }
 
@@ -1181,8 +1176,12 @@ private fun LeanbackVodSearchLineItem(
         else -> line.status.title
     }
 
-    androidx.tv.material3.ListItem(
+    val shape = MaterialTheme.shapes.small
+    Box(
         modifier = modifier
+            .fillMaxWidth()
+            .height(64.dp)
+            .background(MaterialTheme.colorScheme.surfaceVariant, shape)
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
             .focusProperties { up?.let { this.up = it } }
             .onFocusChanged { isFocused = it.isFocused || it.hasFocus }
@@ -1202,32 +1201,26 @@ private fun LeanbackVodSearchLineItem(
                     else -> false
                 }
             }
-            .then(
-                if (isFocused) {
-                    Modifier.border(
-                        width = 2.dp,
-                        color = MaterialTheme.colorScheme.primary,
-                        shape = MaterialTheme.shapes.small,
-                    )
-                } else {
-                    Modifier
-                }
-            )
+            // 唯一视觉高亮源，不再叠加手写描边
+            .leanbackFocusHighlight(isFocused, shape)
+            .focusable()
+            .padding(horizontal = 12.dp, vertical = 8.dp)
             .handleLeanbackKeyEvents(onSelect = onSelect),
-        selected = false,
-        onClick = { },
-        headlineContent = {
-            androidx.tv.material3.Text(
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
                 text = "线路${index + 1} · ${line.item.apiName.ifBlank { line.item.apiUrl }}" +
                         " · ${line.item.lineIdentityLabel()} · $speedText",
                 maxLines = 1,
+                color = leanbackFocusedContentColor(isFocused, MaterialTheme.colorScheme.onSurface),
             )
-        },
-        supportingContent = {
-            androidx.tv.material3.Text(
+            Text(
                 text = line.item.playUrl.ifBlank { "该线路暂无直链，暂不支持测速" },
                 maxLines = 1,
+                style = MaterialTheme.typography.bodySmall,
+                color = leanbackFocusedContentColor(isFocused, MaterialTheme.colorScheme.onSurfaceVariant),
             )
-        },
-    )
+        }
+    }
 }

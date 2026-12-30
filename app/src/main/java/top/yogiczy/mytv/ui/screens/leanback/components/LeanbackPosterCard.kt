@@ -1,10 +1,8 @@
 package top.yogiczy.mytv.ui.screens.leanback.components
 
 import android.graphics.Bitmap
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,7 +23,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -41,12 +38,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import top.yogiczy.mytv.data.entities.VodPosterItem
+import top.yogiczy.mytv.ui.theme.leanbackFocusOutline
 import top.yogiczy.mytv.ui.utils.PosterImageLoader
 import top.yogiczy.mytv.ui.utils.handleLeanbackKeyEvents
 
 /**
  * 海报卡片（海报墙 / 收藏 / 历史共用）
- * 遥控器焦点规范：可聚焦 + 获得焦点时 1.05 倍微缩放 + 主色亮描边 + 背景高亮；
+ * 焦点高亮统一由 leanbackFocusOutline 驱动（不遮挡海报）：发光描边 + 微缩放；
  * 确认键（DPAD_CENTER / ENTER）进入详情页；首行按上可交还焦点给顶部工具栏。
  */
 @Composable
@@ -61,14 +59,9 @@ fun LeanbackPosterCard(
     onSelect: () -> Unit = {},
 ) {
     var isFocused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.05f else 1f,
-        label = "posterCardScale",
-    )
 
     Column(
         modifier = modifier
-            .scale(scale)
             .focusRequester(focusRequester)
             .onFocusChanged {
                 isFocused = it.isFocused
@@ -86,6 +79,7 @@ fun LeanbackPosterCard(
                     false
                 }
             }
+            .leanbackFocusOutline(isFocused)
             .focusable()
             .handleLeanbackKeyEvents(onSelect = onSelect)
             .padding(bottom = 6.dp),
@@ -96,18 +90,7 @@ fun LeanbackPosterCard(
                 .fillMaxWidth()
                 .aspectRatio(2f / 3f)
                 .clip(RoundedCornerShape(10.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant)
-                .then(
-                    if (isFocused) {
-                        Modifier.border(
-                            width = 3.dp,
-                            color = MaterialTheme.colorScheme.primary,
-                            shape = RoundedCornerShape(10.dp),
-                        )
-                    } else {
-                        Modifier
-                    }
-                ),
+                .background(MaterialTheme.colorScheme.surfaceVariant),
         ) {
             LeanbackPosterImage(
                 url = item.poster,

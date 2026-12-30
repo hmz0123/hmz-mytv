@@ -202,6 +202,77 @@ class VodMergerMergeTest {
     }
 
     @Test
+    fun `子线路三道复核拦截异年 多集剧与预告解说干扰`() {
+        val movie = VodMerger.VodForm.MOVIE
+        val series = VodMerger.VodForm.SERIES
+        assertTrue(
+            VodMerger.isCompatibleSubLine(
+                item("美丽人生", "1997", api = "a", remarks = "正片"), "美丽人生", "1997", movie,
+            )
+        )
+        // 合法空年份条目保留
+        assertTrue(
+            VodMerger.isCompatibleSubLine(
+                item("美丽人生", api = "b"), "美丽人生", "1997", movie,
+            )
+        )
+        // 异年、多集剧、预告/解说、身份词差异
+        assertFalse(
+            VodMerger.isCompatibleSubLine(
+                item("美丽人生", "2010", api = "c"), "美丽人生", "1997", movie,
+            )
+        )
+        assertFalse(
+            VodMerger.isCompatibleSubLine(
+                item("美丽人生", api = "d", remarks = "全50集"), "美丽人生", "1997", movie,
+            )
+        )
+        assertFalse(
+            VodMerger.isCompatibleSubLine(
+                item("美丽人生预告片", api = "e"), "美丽人生", "1997", movie,
+            )
+        )
+        assertFalse(
+            VodMerger.isCompatibleSubLine(
+                item("美丽人生(电影解说)", api = "f"), "美丽人生(电影解说)", "1997", movie,
+            )
+        )
+        assertFalse(
+            VodMerger.isCompatibleSubLine(
+                item("美丽人生 番外篇", api = "g"), "美丽人生", "1997", movie,
+            )
+        )
+        // 剧集组丢弃明确电影介质单集线路，保留多集剧线路
+        assertFalse(
+            VodMerger.isCompatibleSubLine(
+                item("美丽人生", "2010", api = "h", remarks = "正片"), "美丽人生", "2010", series,
+            )
+        )
+        assertTrue(
+            VodMerger.isCompatibleSubLine(
+                item("美丽人生", "2010", api = "i", remarks = "全50集"), "美丽人生", "2010", series,
+            )
+        )
+    }
+
+    @Test
+    fun `入列前二次拦截只放行有效子线路`() {
+        val accumulated = listOf(item("美丽人生", "1997", api = "a", remarks = "正片"))
+        val incoming = listOf(
+            item("美丽人生", "1997", api = "b"),
+            item("美丽人生(电影解说)", api = "c"),
+        )
+        assertEquals(
+            listOf("b"),
+            VodMerger.acceptedSubLines(accumulated, incoming).map { it.apiUrl },
+        )
+        // 归并结果里也不会出现解说干扰线路
+        val merged = VodMerger.merge(accumulated + incoming)
+        assertTrue(merged.flatMap { it.lines }.none { it.apiUrl == "c" })
+        assertEquals(2, merged.first { it.year == "1997" }.lineCount)
+    }
+
+    @Test
     fun `同匹配度下线路多的排在前面`() {
         val few = VodAggregatedItem(name = "三体", lines = listOf(item("三体", api = "a")))
         val many = VodAggregatedItem(name = "三体第二季", lines = listOf(

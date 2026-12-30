@@ -225,6 +225,62 @@ object VodMerger {
     fun sortLinesForDisplay(lines: List<VodItem>, targetYear: String? = null): List<VodItem> =
         lines.sortedWith(compareBy { lineDisplayRank(it, targetYear) })
 
+    /** 线路去重 key（与 VodMerger.merge 及搜索页线路列表一致） */
+    fun lineKeyOf(item: VodItem): String = "${item.apiUrl}|${item.apiName}|${item.vodId}|${item.playUrl}"
+
+    /** 非正片干扰特征：预告 / 花絮 / 彩蛋 / 速看 / 解说类短视频 */
+    // 解说类由 isExplanationEntry 精准判定，这里不写泛化的「解说」以免误伤「解说员」等正片
+    private val nonFeatureSignalRegex =
+        Regex("预告片|预告|花絮|彩蛋|片花|速看|几分钟看完|一口气看完", RegexOption.IGNORE_CASE)
+
+    /** 身份词：子线路比主组多出这些词就属于另一部作品 */
+    private val identitySignalRegex = Regex(
+        "前传|番外|特别篇|电影版|剧场版|第[0-9一二三四五六七八九十百]+季|season\\s*\\d+|s\\d+$",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /**
+     * 子线路二次严格校验（聚合搜索展示多条线路时逐条复核）
+     *
+     * ① 标题：`cleanName` 与主组完全一致，无额外身份词，且不是解说/预告/花絮类干扰条目；
+     * ② 年份：主组已有明确锚点年份时，子线路年份非空且不同一律丢弃（空年份按既有回填闸门放行）；
+     * ③ 形态：主组为电影/正片时丢弃 >2 集或带集数信号线路；剧集组丢弃明确电影介质单集线路。
+     */
+    fun isCompatibleSubLine(
+        entry: VodItem,
+        groupTitle: String,
+        groupYear: String,
+        groupForm: VodForm,
+    ): Boolean {
+        val title = cleanName(groupTitle)
+        if (title.isBlank() || cleanName(entry.name) != title) return false
+        if (identitySignalRegex.containsMatchIn(entry.name) &&
+            !identitySignalRegex.containsMatchIn(groupTitle)
+        ) return false
+        if (isExplanationEntry(entry.name) || nonFeatureSignalRegex.containsMatchIn(entry.name)) return false
+
+        val year = cleanYear(entry.year)
+        val anchor = cleanYear(groupYear)
+        if (anchor.isNotEmpty() && year.isNotEmpty() && year != anchor) return false
+
+        val series = formOf(entry) == VodForm.SERIES || episodeCountOf(entry.remarks) > 2
+        val movie = formOf(entry) == VodForm.MOVIE || episodeCountOf(entry.remarks) in 1..2
+        return when (groupForm) {
+            VodForm.MOVIE -> !series
+            VodForm.SERIES -> !movie
+            VodForm.UNKNOWN -> true
+        }
+    }
+
+    /** 入列前二次拦截：只保留能被 [merge] 采纳为有效子线路的新条目 */
+    fun acceptedSubLines(accumulated: List<VodItem>, incoming: List<VodItem>): List<VodItem> {
+        if (incoming.isEmpty()) return emptyList()
+        val validKeys = merge(accumulated + incoming)
+            .flatMap { group -> group.lines.map(::lineKeyOf) }
+            .toSet()
+        return incoming.filter { lineKeyOf(it) in validKeys }
+    }
+
     /** 归并组：key 一旦创建就不再变化，保证流式回填时卡片焦点稳定 */
     private class MergeGroup(
         val key: String,
@@ -323,21 +379,30 @@ object VodMerger {
         }
 
         return buckets.values.flatten().map { group ->
-            // 同一接口的同一条目只保留一次；spider 站点共用包地址，接口名也要参与去重
-            val lines = group.items.distinctBy { "${it.apiUrl}|${it.apiName}|${it.vodId}|${it.playUrl}" }
             // 展示字段整体取自质量最高的主条目，避免「A 年份 + B 海报 + C 简介」拼装错位
             val main = group.items.maxByOrNull { qualityOf(it, group.groupYear) } ?: group.items.first()
             val maxEpisodeCount = group.items.maxOfOrNull { episodeCountOf(it.remarks) } ?: 0
             val forms = group.items.map { formOf(it) }
-            val contentTypeHint = when {
-                forms.any { it == VodForm.SERIES } || maxEpisodeCount > 2 -> "剧集"
-                forms.any { it == VodForm.MOVIE } -> "电影"
-                else -> ""
+            val groupForm = when {
+                forms.any { it == VodForm.SERIES } || maxEpisodeCount > 2 -> VodForm.SERIES
+                forms.any { it == VodForm.MOVIE } -> VodForm.MOVIE
+                else -> VodForm.UNKNOWN
             }
-            val episodeHint = group.items.firstNotNullOfOrNull { entry ->
+            val contentTypeHint = when (groupForm) {
+                VodForm.SERIES -> "剧集"
+                VodForm.MOVIE -> "电影"
+                VodForm.UNKNOWN -> ""
+            }
+            // 双重拦截之一：组装最终线路前逐条复核标题/年份/形态，再去重
+            val lines = group.items
+                .filter { isCompatibleSubLine(it, main.name, group.groupYear, groupForm) }
+                .distinctBy { lineKeyOf(it) }
+            // 只把最终展示线路的形态提示外显，避免被拦截的干扰线路污染副标题
+            val acceptedMaxEpisodeCount = lines.maxOfOrNull { episodeCountOf(it.remarks) } ?: 0
+            val episodeHint = lines.firstNotNullOfOrNull { entry ->
                 episodeCountRegex.find(entry.remarks)?.value?.takeIf { it.isNotBlank() }
             }.orEmpty().ifBlank {
-                if (group.items.any { movieSignalRegex.containsMatchIn(it.remarks) }) "正片" else ""
+                if (lines.any { movieSignalRegex.containsMatchIn(it.remarks) }) "正片" else ""
             }
 
             VodAggregatedItem(
@@ -349,7 +414,7 @@ object VodMerger {
                 lines = lines,
                 mergeKey = group.key,
                 contentType = contentTypeHint,
-                maxEpisodeCount = maxEpisodeCount,
+                maxEpisodeCount = acceptedMaxEpisodeCount,
                 episodeHint = episodeHint,
             )
         }

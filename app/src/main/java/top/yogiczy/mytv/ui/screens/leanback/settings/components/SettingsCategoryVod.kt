@@ -1,7 +1,6 @@
 package top.yogiczy.mytv.ui.screens.leanback.settings.components
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -52,6 +51,10 @@ import top.yogiczy.mytv.ui.screens.leanback.settings.LeanbackSettingsViewModel
 import top.yogiczy.mytv.ui.screens.leanback.toast.LeanbackToastState
 import top.yogiczy.mytv.ui.utils.HttpServer
 import top.yogiczy.mytv.ui.utils.SP
+import top.yogiczy.mytv.ui.theme.leanbackFocusHighlight
+import top.yogiczy.mytv.ui.theme.leanbackFocusedContentColor
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.Box
 import top.yogiczy.mytv.ui.utils.handleLeanbackKeyEvents
 import kotlin.math.max
 
@@ -618,30 +621,26 @@ private fun LeanbackVodSpiderRiskButton(
 ) {
     var isFocused by remember { mutableStateOf(false) }
 
-    androidx.tv.material3.Button(
-        onClick = { },
-        shape = androidx.tv.material3.ButtonDefaults.shape(shape = MaterialTheme.shapes.small),
+    Box(
         modifier = modifier
+            .background(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.shapes.small)
             .focusRequester(focusRequester)
             .onFocusChanged { isFocused = it.isFocused || it.hasFocus }
-            .then(
-                if (isFocused) {
-                    Modifier.border(
-                        width = 2.dp,
-                        color = MaterialTheme.colorScheme.primary,
-                        shape = MaterialTheme.shapes.small,
-                    )
-                } else {
-                    Modifier
-                }
-            )
+            .leanbackFocusHighlight(isFocused, MaterialTheme.shapes.small)
+            .focusable()
+            .padding(horizontal = 16.dp, vertical = 10.dp)
             .handleLeanbackKeyEvents(
                 onSelect = {
                     if (isFocused) onSelect() else focusRequester.requestFocus()
                 },
             ),
+        contentAlignment = Alignment.Center,
     ) {
-        androidx.tv.material3.Text(text = text, maxLines = 1)
+        Text(
+            text = text,
+            maxLines = 1,
+            color = leanbackFocusedContentColor(isFocused, MaterialTheme.colorScheme.onSurface),
+        )
     }
 }
 

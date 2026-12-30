@@ -12,6 +12,7 @@
 ## 2. 遥控器焦点与 TV 交互铁律（最高优先级）
 - **禁止破坏焦点链**：修改 TV 端（LeanbackActivity）任何 UI 布局时，必须确保所有可交互组件（海报卡片、Tab 栏、线路按钮、设置项）显式设置 `.focusable()`（XML 则 `focusable="true"` 与 `focusableInTouchMode="true"`）。
 - **视觉反馈清晰**：组件获得焦点（`isFocused`）时必须提供明显视觉高亮（1.05 倍微缩放、亮色描边或背景高亮），严禁出现「遥控器按了没反应 / 看不见光标在哪」。
+- **全局焦点高亮底座（唯一真源）**：所有 TV 可聚焦控件的视觉高亮只能由 `ui/theme/FocusStyle.kt` 的 `Modifier.leanbackFocusHighlight`（高对比度主色填充 + 发光描边 + 微缩放）或 `Modifier.leanbackFocusOutline`（仅发光描边 + 微缩放，用于海报卡/输入框）驱动，同一可聚焦节点禁止再手写 `border` / `background` / `scale` 焦点样式，避免双重描边与底色叠加；颜色、描边宽度、缩放与动画时长集中在 `LeanbackTheme.kt` 的 `LocalLeanbackFocusTokens`，新增控件可复用 `ModifierUtils.kt` 的 `leanbackFocusTarget`；纯排版父容器不得设 `.focusable()`，`tools/check_agents_conventions.py` 对此有静态护栏。
 - **按键统一入口**：TV 按键统一走 `ui/utils/ModifierUtils.kt` 的 `handleLeanbackKeyEvents` 与 `LeanbackConfirmKeyCodes`（DPAD_CENTER / ENTER / NUMPAD_ENTER），禁止在各 Screen 散落自定义 KeyEvent 判断。
 - **按键语义（与当前实现一致，勿臆造功能）**：
   - 菜单 / 帮助键（`KEYCODE_MENU` / `SETTINGS` / `HELP` / `H`）：全局设置入口；直播面板打开当天节目单 / 关闭面板；点播详情页展示站点诊断；点播播放页呼出选集与倍速面板（0.75x~2.0x）。本项目无「清晰度切换」功能。
@@ -50,4 +51,4 @@
 ## 7. 规范自我进化与自动同步
 - **唯一真源与自动同步**：`AGENTS.md` 为唯一真源，`GEMINI.md` 由 `.github/workflows/sync-agents-docs.yml` 在推送 `main` 后自动对齐并推送回主分支；改动规范只需编辑 `AGENTS.md`。
 - **规范自我进化**：每次深度优化或架构变更后，须同步把新发现的结构性约束回写本文件，保证规范与代码共同进化；本文件只写约束与验收，特性与产物说明归 `README.md`。
-- **静态护栏**：`tools/check_agents_conventions.py` 将根目录白名单、双文件一致性、核心章节、关键常量与安全 / 发版工作流等可机检红线固化为纯离线检查，随 `sync-agents-docs.yml` 自动执行；禁止放宽或绕过护栏。
+- **静态护栏**：`tools/check_agents_conventions.py` 将根目录白名单、双文件一致性、核心章节、关键常量、全局焦点高亮底座与安全 / 发版工作流等可机检红线固化为纯离线检查，随 `sync-agents-docs.yml` 自动执行；禁止放宽或绕过护栏。

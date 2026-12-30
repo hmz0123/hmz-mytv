@@ -1,9 +1,7 @@
 package top.yogiczy.mytv.ui.screens.leanback.vod
 
 import android.view.KeyEvent
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,12 +28,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -67,6 +64,8 @@ import top.yogiczy.mytv.ui.screens.leanback.components.LeanbackConfirmDialog
 import top.yogiczy.mytv.ui.screens.leanback.components.LeanbackPosterImage
 import top.yogiczy.mytv.ui.screens.leanback.main.components.formatDuration
 import top.yogiczy.mytv.ui.screens.leanback.toast.LeanbackToastState
+import top.yogiczy.mytv.ui.theme.leanbackFocusHighlight
+import top.yogiczy.mytv.ui.theme.leanbackFocusedContentColor
 import top.yogiczy.mytv.ui.utils.handleLeanbackKeyEvents
 
 /** 详情页分集每行集数 */
@@ -619,18 +618,9 @@ internal fun LeanbackVodLoadingCard(
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(10.dp))
             .onFocusChanged { isFocused = it.isFocused }
-            .clip(RoundedCornerShape(10.dp))
-            .background(
-                if (isFocused) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-                else MaterialTheme.colorScheme.surfaceVariant
-            )
-            .border(
-                width = 2.dp,
-                color = if (isFocused) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.outline,
-                shape = RoundedCornerShape(10.dp),
-            )
+            .leanbackFocusHighlight(isFocused, RoundedCornerShape(10.dp))
             .focusable()
             .handleLeanbackKeyEvents(diagTag = KEY_DIAG_LOADING_CARD, onSelect = onRetry)
             .padding(horizontal = 20.dp, vertical = 16.dp),
@@ -639,8 +629,7 @@ internal fun LeanbackVodLoadingCard(
         Text(
             text = "正在获取线路与分集…已等待 ${elapsedSeconds} 秒",
             style = MaterialTheme.typography.titleSmall,
-            color = if (isFocused) MaterialTheme.colorScheme.primary
-            else MaterialTheme.colorScheme.onSurface,
+            color = leanbackFocusedContentColor(isFocused, MaterialTheme.colorScheme.onSurface),
             maxLines = 1,
         )
 
@@ -660,8 +649,7 @@ internal fun LeanbackVodLoadingCard(
             text = if (isFocused) "按「确定」立即重新获取；按「返回」回上一页"
             else "可继续等待；聚焦本提示后按确定键可立即重新获取",
             style = MaterialTheme.typography.bodySmall,
-            color = if (isFocused) MaterialTheme.colorScheme.primary
-            else MaterialTheme.colorScheme.onSurfaceVariant,
+            color = leanbackFocusedContentColor(isFocused, MaterialTheme.colorScheme.onSurfaceVariant),
             maxLines = 1,
         )
     }
@@ -678,33 +666,17 @@ internal fun LeanbackVodLineChip(
     modifier: Modifier = Modifier,
 ) {
     var isFocused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.05f else 1f,
-        label = "vodLineChipScale",
-    )
 
     Box(
         modifier = modifier
             .height(40.dp)
-            .scale(scale)
-            .onFocusChanged { isFocused = it.isFocused }
-            .clip(RoundedCornerShape(50))
             .background(
-                when {
-                    isFocused -> MaterialTheme.colorScheme.primary
-                    selected -> MaterialTheme.colorScheme.surfaceVariant
-                    else -> MaterialTheme.colorScheme.surface
-                }
+                if (selected) MaterialTheme.colorScheme.surfaceVariant
+                else MaterialTheme.colorScheme.surface,
+                RoundedCornerShape(50),
             )
-            .border(
-                width = 2.dp,
-                color = when {
-                    isFocused -> MaterialTheme.colorScheme.onPrimary
-                    selected -> MaterialTheme.colorScheme.primary
-                    else -> MaterialTheme.colorScheme.outline
-                },
-                shape = RoundedCornerShape(50),
-            )
+            .onFocusChanged { isFocused = it.isFocused }
+            .leanbackFocusHighlight(isFocused, RoundedCornerShape(50))
             .focusable()
             .handleLeanbackKeyEvents(diagTag = KEY_DIAG_LINE_CHIP, onSelect = onSelect)
             .padding(horizontal = 14.dp),
@@ -713,8 +685,7 @@ internal fun LeanbackVodLineChip(
         Text(
             text = text,
             style = MaterialTheme.typography.bodyMedium,
-            color = if (isFocused) MaterialTheme.colorScheme.onPrimary
-            else MaterialTheme.colorScheme.onSurface,
+            color = leanbackFocusedContentColor(isFocused, MaterialTheme.colorScheme.onSurface),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -733,26 +704,13 @@ internal fun LeanbackVodEpisodeItem(
     modifier: Modifier = Modifier,
 ) {
     var isFocused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.05f else 1f,
-        label = "vodEpisodeItemScale",
-    )
 
     Box(
         modifier = modifier
             .height(52.dp)
-            .scale(scale)
+            .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(8.dp))
             .onFocusChanged { isFocused = it.isFocused }
-            .clip(RoundedCornerShape(8.dp))
-            .background(
-                if (isFocused) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.surfaceVariant
-            )
-            .border(
-                width = 2.dp,
-                color = if (isFocused) MaterialTheme.colorScheme.onPrimary else Color.Transparent,
-                shape = RoundedCornerShape(8.dp),
-            )
+            .leanbackFocusHighlight(isFocused, RoundedCornerShape(8.dp))
             .focusable()
             .handleLeanbackKeyEvents(diagTag = KEY_DIAG_EPISODE, onSelect = onSelect)
             .padding(horizontal = 12.dp),
@@ -761,8 +719,7 @@ internal fun LeanbackVodEpisodeItem(
         Text(
             text = text,
             style = MaterialTheme.typography.bodyMedium,
-            color = if (isFocused) MaterialTheme.colorScheme.onPrimary
-            else MaterialTheme.colorScheme.onSurface,
+            color = leanbackFocusedContentColor(isFocused, MaterialTheme.colorScheme.onSurface),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -798,18 +755,9 @@ internal fun LeanbackVodSiteIssueRow(
         modifier = modifier
             .fillMaxWidth()
             .height(32.dp)
+            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(50))
             .onFocusChanged { isFocused = it.isFocused }
-            .clip(RoundedCornerShape(50))
-            .background(
-                if (isFocused) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
-                else MaterialTheme.colorScheme.surface
-            )
-            .border(
-                width = 2.dp,
-                color = if (isFocused) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.outline,
-                shape = RoundedCornerShape(50),
-            )
+            .leanbackFocusHighlight(isFocused, RoundedCornerShape(50))
             .focusable()
             .handleLeanbackKeyEvents(diagTag = KEY_DIAG_SITE_ISSUE, onSelect = onSelect)
             .padding(horizontal = 12.dp),
@@ -818,8 +766,7 @@ internal fun LeanbackVodSiteIssueRow(
         Text(
             text = text,
             style = MaterialTheme.typography.bodySmall,
-            color = if (isFocused) MaterialTheme.colorScheme.primary
-            else MaterialTheme.colorScheme.onSurfaceVariant,
+            color = leanbackFocusedContentColor(isFocused, MaterialTheme.colorScheme.onSurfaceVariant),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )

@@ -7,14 +7,59 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.unit.dp
 import kotlin.math.absoluteValue
+import top.yogiczy.mytv.ui.theme.LeanbackFocusVariant
+import top.yogiczy.mytv.ui.theme.leanbackFocusHighlight
+import top.yogiczy.mytv.ui.theme.leanbackFocusOutline
+
+/**
+ * TV 可聚焦控件的统一入口：焦点状态 + 全局标准高亮 + 显式 .focusable()
+ *
+ * 新增或修改任何交互控件必须复用它（或直接调用 leanbackFocusHighlight/leanbackFocusOutline），
+ * 由同一修饰器驱动单一视觉高亮；禁止在控件里再手写 border/background/scale 焦点样式，
+ * 也不要给纯排版父容器加 .focusable()。
+ *
+ * @param variant FILL 高亮填充（按钮/列表项），OUTLINE 仅发光描边（海报卡/输入框）
+ * @param onFocusChange 需要同步焦点态到业务状态（如文字展开）时传入
+ */
+@Composable
+fun Modifier.leanbackFocusTarget(
+    variant: LeanbackFocusVariant = LeanbackFocusVariant.FILL,
+    shape: Shape = RoundedCornerShape(10.dp),
+    focusRequester: FocusRequester? = null,
+    onFocusChange: ((Boolean) -> Unit)? = null,
+): Modifier {
+    var isFocused by remember { mutableStateOf(false) }
+    return this
+        .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+        .onFocusChanged { state ->
+            isFocused = state.isFocused
+            onFocusChange?.invoke(state.isFocused)
+        }
+        .then(
+            when (variant) {
+                LeanbackFocusVariant.FILL -> Modifier.leanbackFocusHighlight(isFocused, shape)
+                LeanbackFocusVariant.OUTLINE -> Modifier.leanbackFocusOutline(isFocused, shape)
+            }
+        )
+        .focusable()
+}
 
 /**
  * 遥控器确认键集合：DPAD_CENTER(23) / ENTER(66) / NUMPAD_ENTER(160) 一律视为「确认」
