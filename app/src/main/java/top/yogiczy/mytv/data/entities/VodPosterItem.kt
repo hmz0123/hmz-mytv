@@ -2,6 +2,7 @@ package top.yogiczy.mytv.data.entities
 
 import androidx.compose.runtime.Immutable
 import kotlinx.serialization.Serializable
+import top.yogiczy.mytv.data.utils.VodTitleYearNormalizer
 
 /**
  * 豆瓣榜单标准化影片条目
@@ -37,5 +38,12 @@ data class VodPosterItem(
      * 剔除空格与标点，避免「片名 · 国语版」这类噪声导致同一部影片重复入收藏
      */
     val uniqueKey: String
-        get() = name.replace(Regex("[\\s\\p{Punct}，。、！？：；“”‘’《》·]"), "") + "|" + year
+        get() {
+            // 先按同一套归一化口径剥离片名末尾年份并回填，避免
+            // 「美丽人生1997|」与「美丽人生|1997」分裂成两套收藏/历史/续播进度
+            val (normalizedName, normalizedYear) =
+                VodTitleYearNormalizer.splitTitleYear(name, year)
+            return normalizedName.replace(Regex("[\\s\\p{Punct}，。、！？：；“”‘’《》·]"), "") +
+                    "|" + normalizedYear
+        }
 }

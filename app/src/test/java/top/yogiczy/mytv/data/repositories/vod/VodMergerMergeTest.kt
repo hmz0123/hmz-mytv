@@ -182,6 +182,26 @@ class VodMergerMergeTest {
     }
 
     @Test
+    fun `线路按目标年份正片未知多集剧四档稳定排序且异年沉底`() {
+        val lines = listOf(
+            item("美丽人生", api = "s", remarks = "全50集"),      // 多集剧
+            item("美丽人生", api = "u"),                        // 未知形态
+            item("美丽人生", api = "m", remarks = "正片"),       // 单集正片
+            item("美丽人生", "1997", api = "a", remarks = "正片"), // 目标年份匹配
+            item("美丽人生", "2016", api = "b"),                 // 异年沉底
+        )
+        assertEquals(
+            listOf("a", "m", "u", "s", "b"),
+            VodMerger.sortLinesForDisplay(lines, "1997").map { it.apiUrl },
+        )
+        // 无目标年份时仍按形态档：正片 → 未知 → 多集剧（稳定）
+        assertEquals(
+            listOf("m", "a", "u", "b", "s"),
+            VodMerger.sortLinesForDisplay(lines, null).map { it.apiUrl },
+        )
+    }
+
+    @Test
     fun `同匹配度下线路多的排在前面`() {
         val few = VodAggregatedItem(name = "三体", lines = listOf(item("三体", api = "a")))
         val many = VodAggregatedItem(name = "三体第二季", lines = listOf(

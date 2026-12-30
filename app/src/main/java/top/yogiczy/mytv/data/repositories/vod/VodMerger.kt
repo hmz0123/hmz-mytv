@@ -2,6 +2,7 @@ package top.yogiczy.mytv.data.repositories.vod
 
 import top.yogiczy.mytv.data.entities.VodAggregatedItem
 import top.yogiczy.mytv.data.entities.VodItem
+import top.yogiczy.mytv.data.utils.VodTitleYearNormalizer
 
 /**
  * 聚合搜索归并算法
@@ -37,9 +38,6 @@ object VodMerger {
 
     /** 空白、标点与符号：归并比对时全部剔除 */
     private val punctuationRegex = Regex("[\\s\\p{P}\\p{S}]+")
-
-    /** 年份提取：源接口返回的年份字段常混入「2023-01-01」「2023年」等写法 */
-    private val yearRegex = Regex("\\d{4}")
 
     /** 季数身份归一：第2季 / 第二季 / Season 2 / S2 统一成「季2」，避免同季拆卡 */
     private val digitSeasonRegex = Regex("第(\\d+)季")
@@ -125,9 +123,10 @@ object VodMerger {
     }
 
     /**
-     * 归一化年份：只保留 4 位数字，取不到时返回空串
+     * 归一化年份：只认 1900~2099 的 4 位数字，取不到时返回空串
+     * 纯函数下沉到 [VodTitleYearNormalizer]，供 entities 的收藏/历史键复用同一口径
      */
-    fun cleanYear(year: String): String = yearRegex.find(year)?.value.orEmpty()
+    fun cleanYear(year: String): String = VodTitleYearNormalizer.cleanYear(year)
 
     /**
      * 归并唯一键：清洗后片名（含季数/番外等身份） + 年份
@@ -200,6 +199,30 @@ object VodMerger {
             "剧集" -> item.contentType != "电影"
             else -> true
         }
+
+    /**
+     * 线路展示档位（纯函数）：
+     * 0 目标年份明确匹配且非多集剧 → 1 单集正片（≤2 集/电影信号） → 2 未知形态
+     * → 3 多集剧（>2 集或集数信号） → 4 不同年份沉底
+     */
+    fun lineDisplayRank(item: VodItem, targetYear: String?): Int {
+        val year = cleanYear(item.year)
+        val target = cleanYear(targetYear.orEmpty())
+        if (target.isNotEmpty() && year.isNotEmpty() && year != target) return 4
+
+        val series = formOf(item) == VodForm.SERIES || episodeCountOf(item.remarks) > 2
+        val movie = formOf(item) == VodForm.MOVIE || episodeCountOf(item.remarks) in 1..2
+        return when {
+            target.isNotEmpty() && year == target && !series -> 0
+            movie -> 1
+            series -> 3
+            else -> 2
+        }
+    }
+
+    /** 线路默认展示顺序：四档稳定排序，同级保持来源到达顺序 */
+    fun sortLinesForDisplay(lines: List<VodItem>, targetYear: String? = null): List<VodItem> =
+        lines.sortedWith(compareBy { lineDisplayRank(it, targetYear) })
 
     /** 归并组：key 一旦创建就不再变化，保证流式回填时卡片焦点稳定 */
     private class MergeGroup(

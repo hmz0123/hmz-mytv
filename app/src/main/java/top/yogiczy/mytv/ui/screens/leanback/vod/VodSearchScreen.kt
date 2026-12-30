@@ -38,6 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
@@ -108,16 +109,30 @@ private fun VodAggregatedItem.identityLabel(): String {
     return "${year.ifBlank { "年份未知" }} · $typeLabel"
 }
 
+/** 线路辨识信息：年份 · 形态/备注（如「1997 · 正片」「2010 · 全50集」） */
+private fun VodItem.lineIdentityLabel(): String {
+    val yearText = VodMerger.cleanYear(year).ifBlank { "年份未知" }
+    val formText = when (VodMerger.formOf(this)) {
+        VodMerger.VodForm.MOVIE -> remarks.ifBlank { "正片" }
+        VodMerger.VodForm.SERIES -> remarks.ifBlank { "剧集" }
+        VodMerger.VodForm.UNKNOWN -> remarks.ifBlank { "形态未知" }
+    }
+    return "$yearText · $formText"
+}
+
 /**
  * 增量合并线路列表（边搜边出时使用）
- * 已展示的线路原样保留（含测速结果与顺序），新到的线路追加在末尾：
- * 这样增量刷新不会让右侧列表重排，遥控器焦点也不会跳位。
+ * 已展示的线路原样保留（含测速结果），新到的线路追加后按「年份/正片形态」四档稳定重排：
+ * 同一档内保持原顺序，遥控器焦点与测速结果都不跳位。
  */
 private fun mergeLineSpeedList(
     current: List<VodLineSpeed>,
     newLines: List<VodItem>,
+    targetYear: String,
 ): List<VodLineSpeed> {
-    if (current.isEmpty()) return newLines.map { VodLineSpeed(item = it) }
+    if (current.isEmpty()) {
+        return VodMerger.sortLinesForDisplay(newLines, targetYear).map { VodLineSpeed(item = it) }
+    }
 
     val newKeySet = newLines.map { vodLineKey(it) }.toSet()
     val kept = current.filter { vodLineKey(it.item) in newKeySet }
@@ -125,7 +140,8 @@ private fun mergeLineSpeedList(
     val added = newLines.filterNot { vodLineKey(it) in keptKeySet }.map { VodLineSpeed(item = it) }
 
     // 没有变化时返回原列表，避免无谓的重建与由此带来的焦点抖动
-    return if (kept.size == current.size && added.isEmpty()) current else kept + added
+    return if (kept.size == current.size && added.isEmpty()) current
+    else (kept + added).sortedBy { VodMerger.lineDisplayRank(it.item, targetYear) }
 }
 
 /**
@@ -217,6 +233,19 @@ fun LeanbackVodSearchScreen(
         runCatching { imeManager?.hideSoftInputFromWindow(view.windowToken, 0) }
     }
 
+    /**
+     * 显式焦点跳转统一重试：懒列表节点/视图切换后要等若干帧才挂载，
+     * 直接 requestFocus 会因 FocusRequester 未初始化而静默失败（遥控器「按了没反应」）
+     */
+    fun requestFocusWithRetry(target: FocusRequester) {
+        coroutineScope.launch {
+            for (i in 0 until 6) {
+                if (runCatching { target.requestFocus() }.isSuccess) break
+                delay(40)
+            }
+        }
+    }
+
     // 本机片名（收藏 + 观看历史）与调用方传入的海报墙片名合并为联想候选池
     val suggestionTitles = remember(extraTitles, localRecordTitles) {
         (extraTitles + localRecordTitles).map { it.trim() }.filter { it.isNotBlank() }.distinct()
@@ -233,6 +262,11 @@ fun LeanbackVodSearchScreen(
         val key = lineViewKey ?: return
         lineViewKey = null
         restorePosterKey = key
+    }
+
+    // 进入线路视图的首次自动聚焦：只在视图切换时触发一次，不与后续显式导航抢焦点
+    LaunchedEffect(lineViewKey) {
+        if (lineViewKey != null) requestFocusWithRetry(firstLineFocusRequester)
     }
 
     // 严格返回键层级：线路视图下由子界面优先消费返回键，海报墙视图才走页面级返回
@@ -274,7 +308,7 @@ fun LeanbackVodSearchScreen(
 
         // 无预填片名时进入页面即聚焦输入框并调起系统输入法；带片名进入只自动搜索，不弹输入法遮挡结果
         if (initialKeyword.isBlank()) {
-            runCatching { inputFocusRequester.requestFocus() }
+            requestFocusWithRetry(inputFocusRequester)
             showIme()
         }
     }
@@ -365,14 +399,15 @@ fun LeanbackVodSearchScreen(
             withContext(Dispatchers.IO) { runCatching { VodSearchHistory.clear() } }
             historyList = emptyList()
             // 清空历史后若内容区没有任何标签，焦点兜底回顶部搜索按钮
-            if (suggestionList.isEmpty()) runCatching { searchButtonFocusRequester.requestFocus() }
+            if (suggestionList.isEmpty()) requestFocusWithRetry(searchButtonFocusRequester)
         }
     }
 
     /** 选中一张影片卡片：展示该卡片聚合到的全部线路（未测速状态） */
     fun selectItem(item: VodAggregatedItem, focusLines: Boolean = false) {
         selectedItem = item
-        lineList = item.lines.map { VodLineSpeed(item = it) }
+        // 默认按「目标年份 → 正片 → 未知 → 多集剧」四档排序，让正片线路天然排在最前面
+        lineList = VodMerger.sortLinesForDisplay(item.lines, item.year).map { VodLineSpeed(item = it) }
         if (focusLines) focusLineList = true
     }
 
@@ -385,7 +420,7 @@ fun LeanbackVodSearchScreen(
         val typedKeyword = (keywordOverride ?: keyword).trim()
         if (typedKeyword.isEmpty()) {
             LeanbackToastState.I.showToast("请先输入搜索关键词")
-            runCatching { inputFocusRequester.requestFocus() }
+            requestFocusWithRetry(inputFocusRequester)
             return
         }
 
@@ -457,7 +492,7 @@ fun LeanbackVodSearchScreen(
                     }
                     if (refreshedSelected != null) {
                         selectedItem = refreshedSelected
-                        lineList = mergeLineSpeedList(lineList, refreshedSelected.lines)
+                        lineList = mergeLineSpeedList(lineList, refreshedSelected.lines, refreshedSelected.year)
                     } else if (selectedItem == null) {
                         // 还没有选中任何卡片：先选中第一张，右侧线路立即可操作
                         resultList.firstOrNull()?.let { selectItem(it) }
@@ -486,7 +521,7 @@ fun LeanbackVodSearchScreen(
                             if (suggestionList.isNotEmpty()) {
                                 pendingFocusRestore = true
                             } else {
-                                runCatching { searchButtonFocusRequester.requestFocus() }
+                                requestFocusWithRetry(searchButtonFocusRequester)
                             }
                         }
                     }
@@ -540,7 +575,11 @@ fun LeanbackVodSearchScreen(
             testing = false
             // 测速期间用户可能已切到别的卡片，只有仍停留在原卡片时才回写
             if (isStillSelected() && sorted != null) {
-                lineList = sorted
+                // 速率降序基础上以形态档作次级排序 key，防止测速把多集剧重新顶回前面
+                lineList = sorted.sortedWith(
+                    compareBy<VodLineSpeed> { VodMerger.lineDisplayRank(it.item, item.year) }
+                        .thenByDescending { it.speedKb ?: -1L }
+                )
                 val failed = sorted.count { it.speedKb == null }
                 LeanbackToastState.I.showToast(
                     if (failed == 0) "测速完成，已按速率降序排列"
@@ -690,6 +729,7 @@ fun LeanbackVodSearchScreen(
                     backFocusRequester = lineViewBackFocusRequester,
                     testAllFocusRequester = lineViewTestAllFocusRequester,
                     firstLineFocusRequester = firstLineFocusRequester,
+                    requestFocus = { target -> requestFocusWithRetry(target) },
                     onBack = { backToPosters() },
                     onTestAll = { testAllLines() },
                     onSelectLine = { playLine(it) },
@@ -740,7 +780,7 @@ fun LeanbackVodSearchScreen(
                                         subtitle = item.identityLabel(),
                                         // 首行按上回到顶部「搜索」按钮，避免焦点被困在海报网格里
                                         onUpFromFirstRow = if (index < POSTER_WALL_COLUMNS) {
-                                            { runCatching { searchButtonFocusRequester.requestFocus() } }
+                                            { requestFocusWithRetry(searchButtonFocusRequester) }
                                         } else {
                                             null
                                         },
@@ -748,9 +788,8 @@ fun LeanbackVodSearchScreen(
                                             if (item.lineCount == 0) {
                                                 LeanbackToastState.I.showToast("《${item.name}》暂无可用线路")
                                             } else {
-                                                selectItem(item, focusLines = true)
+                                                selectItem(item)
                                                 lineViewKey = item.stableKey
-                                                pendingFocusRestore = true
                                             }
                                         },
                                     )
@@ -942,6 +981,10 @@ private fun LeanbackVodSearchChip(
     text: String,
     modifier: Modifier = Modifier.height(40.dp),
     focusRequester: FocusRequester? = null,
+    up: FocusRequester? = null,
+    down: FocusRequester? = null,
+    left: FocusRequester? = null,
+    right: FocusRequester? = null,
     onLeftNavigate: (() -> Unit)? = null,
     onDownNavigate: (() -> Unit)? = null,
     onSelect: () -> Unit = {},
@@ -954,24 +997,26 @@ private fun LeanbackVodSearchChip(
         modifier = modifier
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
             .focusable()
+            .focusProperties {
+                up?.let { this.up = it }
+                down?.let { this.down = it }
+                left?.let { this.left = it }
+                right?.let { this.right = it }
+            }
             .onFocusChanged { isFocused = it.isFocused || it.hasFocus }
             .onPreviewKeyEvent { event ->
-                if (event.type == KeyEventType.KeyUp) {
-                    when {
-                        event.key == Key.DirectionLeft && onLeftNavigate != null -> {
-                            onLeftNavigate()
-                            true
-                        }
-
-                        event.key == Key.DirectionDown && onDownNavigate != null -> {
-                            onDownNavigate()
-                            true
-                        }
-
-                        else -> false
+                // 与线路项一致：KeyDown 消费并显式交焦，KeyUp 只消费，避免原生搜索抢先
+                val isLeft = event.key == Key.DirectionLeft && onLeftNavigate != null
+                val isDown = event.key == Key.DirectionDown && onDownNavigate != null
+                when {
+                    !isLeft && !isDown -> false
+                    event.type == KeyEventType.KeyDown -> {
+                        if (isLeft) onLeftNavigate?.invoke() else onDownNavigate?.invoke()
+                        true
                     }
-                } else {
-                    false
+
+                    event.type == KeyEventType.KeyUp -> true
+                    else -> false
                 }
             }
             .then(
@@ -1004,6 +1049,7 @@ private fun LeanbackVodSearchLineView(
     backFocusRequester: FocusRequester,
     testAllFocusRequester: FocusRequester,
     firstLineFocusRequester: FocusRequester,
+    requestFocus: (FocusRequester) -> Unit = {},
     onBack: () -> Unit = {},
     onTestAll: () -> Unit = {},
     onSelectLine: (VodLineSpeed) -> Unit = {},
@@ -1016,14 +1062,17 @@ private fun LeanbackVodSearchLineView(
             LeanbackVodSearchChip(
                 text = "← 返回搜索结果",
                 focusRequester = backFocusRequester,
+                right = testAllFocusRequester,
                 onSelect = onBack,
             )
             LeanbackVodSearchChip(
                 text = if (testing) "测速中…" else "全部测速并排序",
                 focusRequester = testAllFocusRequester,
+                down = firstLineFocusRequester,
+                left = backFocusRequester,
                 // 返回按钮 ↔ 测速按钮 ↔ 线路列表：三向闭环，焦点落点完全可预测
-                onLeftNavigate = { runCatching { backFocusRequester.requestFocus() } },
-                onDownNavigate = { runCatching { firstLineFocusRequester.requestFocus() } },
+                onLeftNavigate = { requestFocus(backFocusRequester) },
+                onDownNavigate = { requestFocus(firstLineFocusRequester) },
                 onSelect = onTestAll,
             )
             Text(
@@ -1086,12 +1135,14 @@ private fun LeanbackVodSearchLineView(
                         line = line,
                         isTesting = testing,
                         focusRequester = if (index == 0) firstLineFocusRequester else null,
-                        // 首条线路按上显式交焦给「全部测速并排序」，左键不再误触退出线路视图
-                        onUpFromFirstRow = if (index == 0) {
-                            { runCatching { testAllFocusRequester.requestFocus() } }
+                        // 首条线路按上显式交焦给测速按钮；任意线路按右键也可直达测速按钮
+                        up = if (index == 0) testAllFocusRequester else null,
+                        onUpNavigate = if (index == 0) {
+                            { requestFocus(testAllFocusRequester) }
                         } else {
                             null
                         },
+                        onRightNavigate = { requestFocus(testAllFocusRequester) },
                         // 确认键一次即播放：无直链时先补拉分集，仍无地址则明确提示原因
                         onSelect = { onSelectLine(line) },
                     )
@@ -1112,7 +1163,9 @@ private fun LeanbackVodSearchLineItem(
     line: VodLineSpeed,
     isTesting: Boolean,
     focusRequester: FocusRequester? = null,
-    onUpFromFirstRow: (() -> Unit)? = null,
+    up: FocusRequester? = null,
+    onUpNavigate: (() -> Unit)? = null,
+    onRightNavigate: (() -> Unit)? = null,
     onSelect: () -> Unit = {},
 ) {
     var isFocused by remember { mutableStateOf(false) }
@@ -1127,17 +1180,22 @@ private fun LeanbackVodSearchLineItem(
     androidx.tv.material3.ListItem(
         modifier = modifier
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+            .focusProperties { up?.let { this.up = it } }
             .onFocusChanged { isFocused = it.isFocused || it.hasFocus }
             .onPreviewKeyEvent { event ->
-                // 首条线路按上：焦点显式交还测速按钮，避免 tv-foundation 懒列表把焦点困在列表里
-                if (onUpFromFirstRow != null &&
-                    event.type == KeyEventType.KeyUp &&
-                    event.key == Key.DirectionUp
-                ) {
-                    onUpFromFirstRow()
-                    true
-                } else {
-                    false
+                // KeyDown 即消费并显式交焦，避免原生焦点搜索在 KeyDown 抢先把焦点带走；
+                // KeyUp 只消费不再动作，形成 100% 可预测的双向强制路由
+                val isUp = event.key == Key.DirectionUp && onUpNavigate != null
+                val isRight = event.key == Key.DirectionRight && onRightNavigate != null
+                when {
+                    !isUp && !isRight -> false
+                    event.type == KeyEventType.KeyDown -> {
+                        if (isUp) onUpNavigate?.invoke() else onRightNavigate?.invoke()
+                        true
+                    }
+
+                    event.type == KeyEventType.KeyUp -> true
+                    else -> false
                 }
             }
             .then(
@@ -1157,7 +1215,7 @@ private fun LeanbackVodSearchLineItem(
         headlineContent = {
             androidx.tv.material3.Text(
                 text = "线路${index + 1} · ${line.item.apiName.ifBlank { line.item.apiUrl }}" +
-                        " · $speedText",
+                        " · ${line.item.lineIdentityLabel()} · $speedText",
                 maxLines = 1,
             )
         },

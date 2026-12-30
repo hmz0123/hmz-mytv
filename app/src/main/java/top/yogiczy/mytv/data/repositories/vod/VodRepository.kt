@@ -37,6 +37,7 @@ import top.yogiczy.mytv.data.repositories.vod.parser.VodParser
 import top.yogiczy.mytv.data.repositories.vod.parser.dedupKey
 import top.yogiczy.mytv.data.repositories.vod.spider.SpiderVodRepository
 import top.yogiczy.mytv.data.utils.Constants
+import top.yogiczy.mytv.data.utils.VodTitleYearNormalizer
 import top.yogiczy.mytv.ui.utils.SP
 import top.yogiczy.mytv.utils.Logger
 import java.util.concurrent.TimeUnit
@@ -198,6 +199,15 @@ class VodRepository {
         VodCache(url.cacheFileName()).load(cacheTime) { fetch(url) }
 
     /**
+     * 解析后归一化片名末尾粘连年份：仅生成规范化副本，不改动界面展示逻辑
+     * 「美丽人生1997」→ 片名「美丽人生」+ 年份「1997」，让归并、详情页年份匹配与线路年份优排全链路生效
+     */
+    private fun normalizeTitleYear(itemList: List<VodItem>): List<VodItem> = itemList.map { item ->
+        val (name, year) = VodTitleYearNormalizer.splitTitleYear(item.name, item.year)
+        if (name == item.name && year == item.year) item else item.copy(name = name, year = year)
+    }
+
+    /**
      * 点播搜索（供后续聚合搜索复用）
      * 单个接口失败时静默返回空列表，不影响其他源
      */
@@ -210,7 +220,7 @@ class VodRepository {
             // TVBox type=3 第三方 spider（实验性）：不请求 HTTP 接口，走反射桥接层，
             // 该层已做全链路兜底，失败只会返回空列表并标记站点不可用
             if (api.type == VodSourceType.TVBOX_SPIDER) {
-                return@withContext SpiderVodRepository.search(api, keyword, page)
+                return@withContext normalizeTitleYear(SpiderVodRepository.search(api, keyword, page))
             }
 
             val parser = VodParser.instances.firstOrNull { it.sourceType == api.type }
@@ -229,11 +239,12 @@ class VodRepository {
             }
 
             // m3u 类源没有服务端搜索接口，按片名在本地过滤
-            if (api.type == VodSourceType.M3U) {
+            val filtered = if (api.type == VodSourceType.M3U) {
                 itemList.filter { it.name.contains(keyword, ignoreCase = true) }
             } else {
                 itemList
             }
+            normalizeTitleYear(filtered)
         } catch (ex: Exception) {
             log.e("点播搜索失败: ${api.url}", ex)
             emptyList()
