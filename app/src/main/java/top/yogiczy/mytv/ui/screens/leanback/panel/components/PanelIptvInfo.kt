@@ -19,6 +19,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import top.yogiczy.mytv.data.entities.EpgProgrammeCurrent
 import top.yogiczy.mytv.data.entities.Iptv
+import top.yogiczy.mytv.ui.screens.leanback.main.components.LiveLineOrder
 import top.yogiczy.mytv.ui.theme.LeanbackTheme
 import top.yogiczy.mytv.utils.isIPv6
 
@@ -27,6 +28,7 @@ fun LeanbackPanelIptvInfo(
     modifier: Modifier = Modifier,
     iptvProvider: () -> Iptv = { Iptv() },
     iptvUrlIdxProvider: () -> Int = { 0 },
+    iptvUrlOrderProvider: () -> List<Int> = { emptyList() },
     currentProgrammesProvider: () -> EpgProgrammeCurrent? = { null },
 ) {
     val iptv = iptvProvider()
@@ -60,10 +62,12 @@ fun LeanbackPanelIptvInfo(
                         )
                         .padding(vertical = 2.dp, horizontal = 4.dp)
 
-                    // 多线路标识
-                    if (iptv.urlList.size > 1) {
+                    // 线路标识：按健康分序显示「X/Y」，单线路也显示——
+                    // 自动换源已不再弹 Toast，临时面板是用户判断「当前是第几路」的唯一反馈
+                    if (iptv.urlList.isNotEmpty()) {
+                        val position = LiveLineOrder.displayPosition(iptvUrlOrderProvider(), iptvUrlIdx)
                         Text(
-                            text = "${iptvUrlIdx + 1}/${iptv.urlList.size}",
+                            text = "$position/${iptv.urlList.size}",
                             modifier = textModifier,
                         )
                     }

@@ -16,6 +16,7 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DecoderCounters
 import androidx.media3.exoplayer.DecoderReuseEvaluation
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
 import androidx.media3.exoplayer.ExoPlayer
@@ -74,6 +75,12 @@ class LeanbackMedia3VideoPlayer(
     /** 当前底层 player 是否处于软解优先模式 */
     private var softwareDecodeEnabled = false
 
+    /**
+     * 当前播放器实例使用的缓冲档位：true=直播档（收紧起播缓冲与缓冲上限），false=点播档（沿用 Media3 默认）
+     * LoadControl 只能在构建实例时指定，因此档位变化时走 [replacePlayer] 重建
+     */
+    private var liveProfile = true
+
     /** 本次起播后是否已经渲染过视频帧（onRenderedFirstFrame），用于判定「有声无画」 */
     private var hasRenderedVideoFrame = false
 
@@ -93,7 +100,7 @@ class LeanbackMedia3VideoPlayer(
     /** 本次起播是否已上报「4K 落到软解、放弃本线路」，同一故障只上报一次 */
     private var decoderFallbackRejected = false
 
-    private fun newPlayer(preferSoftwareDecode: Boolean = false) = ExoPlayer.Builder(
+    private fun newPlayer(preferSoftwareDecode: Boolean = false, live: Boolean = true) = ExoPlayer.Builder(
         context,
         DefaultRenderersFactory(context)
             .setExtensionRendererMode(EXTENSION_RENDERER_MODE_ON)
@@ -111,9 +118,23 @@ class LeanbackMedia3VideoPlayer(
                     setMediaCodecSelector(MediaCodecSelector.PREFER_SOFTWARE)
                 }
             },
-    ).build().apply {
+    ).apply {
+        // 缓冲档位：直播收紧起播缓冲与缓冲上限（切台首帧更快、内存占用更小），点播沿用 Media3 默认
+        PlaybackBufferProfile.of(live)?.let { setLoadControl(buildLoadControl(it)) }
+    }.build().apply {
         playWhenReady = true
     }
+
+    /** 按档位构建 LoadControl（参数合法性由 [PlaybackBufferProfile.isValid] 保证） */
+    private fun buildLoadControl(durations: BufferDurations): DefaultLoadControl =
+        DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                durations.minBufferMs,
+                durations.maxBufferMs,
+                durations.bufferForPlaybackMs,
+                durations.bufferForPlaybackAfterRebufferMs,
+            )
+            .build()
 
     private fun attachPlayerListeners(player: ExoPlayer) {
         player.addListener(playerListener)
@@ -544,6 +565,15 @@ class LeanbackMedia3VideoPlayer(
     }
 
     /**
+     * 是否仍在等待首帧：仍未就绪（BUFFERING / IDLE）且仍打算播放
+     *
+     * 供基类首帧超时（[top.yogiczy.mytv.data.utils.Constants.VIDEO_PLAYER_FIRST_FRAME_TIMEOUT]）判定；
+     * 暂停/退到后台时不参与判定，避免误触发换线。
+     */
+    override fun isWaitingForFirstFrame(): Boolean =
+        videoPlayer.playWhenReady && videoPlayer.playbackState != Player.STATE_READY
+
+    /**
      * 重建播放器实例并用同一个地址重新起播（「有声无画」兜底）
      *
      * 为什么不复用旧实例：硬解初始化失败后被 decoderFallback 静默跳过时，
@@ -554,17 +584,18 @@ class LeanbackMedia3VideoPlayer(
      * 必须在主线程调用（ExoPlayer 只能在创建它的线程上操作）。
      */
     /** 替换底层 player 实例（输出面由下一次 prepare 按幂等规则统一绑定一次） */
-    private fun replacePlayer(preferSoftwareDecode: Boolean) {
+    private fun replacePlayer(preferSoftwareDecode: Boolean, live: Boolean = liveProfile) {
         val oldPlayer = videoPlayer
-        videoPlayer = newPlayer(preferSoftwareDecode)
+        videoPlayer = newPlayer(preferSoftwareDecode, live)
         attachPlayerListeners(videoPlayer)
         runCatching { oldPlayer.removeListener(playerListener) }
         runCatching { oldPlayer.release() }
         surfaceViewBound = false
         softwareDecodeEnabled = preferSoftwareDecode
+        liveProfile = live
     }
 
-    override fun rebuild(url: String) {
+    override fun rebuild(url: String, live: Boolean) {
         // 仅在 1080p 及以下启用软解优先（4K 及以上仍由 DecoderFallbackPolicy 放弃本线路换线）
         val preferSoftwareDecode = !DecoderFallbackPolicy.exceedsSoftDecodeCapability(
             activeVideoWidth, activeVideoHeight
@@ -578,19 +609,20 @@ class LeanbackMedia3VideoPlayer(
                 }
             }
         }
-        replacePlayer(preferSoftwareDecode)
-        prepare(url)
+        replacePlayer(preferSoftwareDecode, live)
+        prepare(url, live)
     }
 
     @UnstableApi
-    override fun prepare(url: String) {
+    override fun prepare(url: String, live: Boolean) {
         contentTypeAttempts.clear()
         sslRetriedHosts.clear()
         // 按线路自动切换硬解/软解实例：换到其它频道自动恢复硬解优先，
-        // 切回曾触发「有声无画」的线路才沿用软解
+        // 切回曾触发「有声无画」的线路才沿用软解；
+        // 缓冲档位（直播/点播）变化时同样需要重建：LoadControl 只能在构建实例时指定
         val needSoftwareDecode = synchronized(softwareDecodeUrls) { url in softwareDecodeUrls }
-        if (needSoftwareDecode != softwareDecodeEnabled) {
-            replacePlayer(needSoftwareDecode)
+        if (needSoftwareDecode != softwareDecodeEnabled || live != liveProfile) {
+            replacePlayer(needSoftwareDecode, live)
         }
         prepare(Uri.parse(url))
     }

@@ -14,6 +14,7 @@ abstract class LeanbackVideoPlayer(
     private val coroutineScope: CoroutineScope,
 ) : Loggable() {
     private var loadTimeoutJob: Job? = null
+    private var firstFrameTimeoutJob: Job? = null
     private var cutoffTimeoutJob: Job? = null
     private var currentPosition = -1L
 
@@ -29,12 +30,20 @@ abstract class LeanbackVideoPlayer(
     open fun release() {
         loadTimeoutJob?.cancel()
         loadTimeoutJob = null
+        firstFrameTimeoutJob?.cancel()
+        firstFrameTimeoutJob = null
         cutoffTimeoutJob?.cancel()
         cutoffTimeoutJob = null
         clearAllListeners()
     }
 
-    abstract fun prepare(url: String)
+    /**
+     * 起播指定地址
+     *
+     * @param live true=直播（使用收紧的直播缓冲档位：首帧更快、缓冲上限更小），
+     *             false=点播（沿用 Media3 默认缓冲，不改动既有观看行为）
+     */
+    abstract fun prepare(url: String, live: Boolean = true)
 
     abstract fun play()
 
@@ -62,7 +71,7 @@ abstract class LeanbackVideoPlayer(
      * 说明：硬解初始化失败被 enableDecoderFallback 静默跳过、或快速换台时同一个 player
      * 复用导致 video renderer 被禁用后，只有换一个全新的 player 才能重新完成选轨与解码器初始化
      */
-    abstract fun rebuild(url: String)
+    abstract fun rebuild(url: String, live: Boolean = true)
 
     private val onResolutionListeners = mutableListOf<(width: Int, height: Int) -> Unit>()
     private val onErrorListeners = mutableListOf<(error: PlaybackException?) -> Unit>()
@@ -108,11 +117,18 @@ abstract class LeanbackVideoPlayer(
             loadTimeoutJob?.cancel()
             loadTimeoutJob = null
         }
+        // 任何明确错误都意味着本次起播已经结束：首帧计时随之取消（与加载超时互斥，先到者生效）
+        if (error != null) {
+            firstFrameTimeoutJob?.cancel()
+            firstFrameTimeoutJob = null
+        }
     }
 
     protected fun triggerReady() {
         onReadyListeners.forEach { it() }
         loadTimeoutJob?.cancel()
+        firstFrameTimeoutJob?.cancel()
+        firstFrameTimeoutJob = null
     }
 
     protected fun triggerBuffering(buffering: Boolean) {
@@ -126,9 +142,29 @@ abstract class LeanbackVideoPlayer(
             delay(SP.videoPlayerLoadTimeout)
             triggerError(PlaybackException.LOAD_TIMEOUT)
         }
+
+        // 首帧超时：prepare 后 [Constants.VIDEO_PLAYER_FIRST_FRAME_TIMEOUT] 内仍未出首帧，
+        // 即判定起播失败并交给上层换线（直播切源 / 点播换下一条线路）；
+        // 与 15 秒加载超时互斥，不改动 8 秒「有声无画」看门狗与 4 秒卡顿判定。
+        firstFrameTimeoutJob?.cancel()
+        firstFrameTimeoutJob = coroutineScope.launch {
+            delay(Constants.VIDEO_PLAYER_FIRST_FRAME_TIMEOUT)
+            if (isWaitingForFirstFrame()) {
+                triggerError(PlaybackException.FIRST_FRAME_TIMEOUT)
+            }
+        }
+
         cutoffTimeoutJob?.cancel()
         cutoffTimeoutJob = null
     }
+
+    /**
+     * 当前是否仍在等待首帧（未就绪）
+     *
+     * 由具体播放器实现，首帧超时据此判定；默认返回 false（等价于不启用首帧超时），
+     * 避免影响未实现该能力的播放器。
+     */
+    protected open fun isWaitingForFirstFrame(): Boolean = false
 
     protected fun triggerMetadata(metadata: Metadata) {
         onMetadataListeners.forEach { it(metadata) }
@@ -238,6 +274,10 @@ abstract class LeanbackVideoPlayer(
                 PlaybackException("UNSUPPORTED_TYPE", 10002)
             val LOAD_TIMEOUT =
                 PlaybackException("LOAD_TIMEOUT", 10003)
+
+            /** 首帧超时：prepare 后迟迟没有出首帧（未就绪），交由上层换线 */
+            val FIRST_FRAME_TIMEOUT =
+                PlaybackException("FIRST_FRAME_TIMEOUT", 10004)
         }
     }
 

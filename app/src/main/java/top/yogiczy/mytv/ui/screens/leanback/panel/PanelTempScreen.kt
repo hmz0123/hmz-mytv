@@ -32,6 +32,7 @@ fun LeanbackPanelTempScreen(
     channelNoProvider: () -> Int = { 0 },
     currentIptvProvider: () -> Iptv = { Iptv() },
     currentIptvUrlIdxProvider: () -> Int = { 0 },
+    currentIptvUrlOrderProvider: () -> List<Int> = { emptyList() },
     currentProgrammesProvider: () -> EpgProgrammeCurrent? = { null },
     showProgrammeProgressProvider: () -> Boolean = { false },
 ) {
@@ -54,6 +55,7 @@ fun LeanbackPanelTempScreen(
                         .sizeIn(maxWidth = 400.dp),
                     iptvProvider = currentIptvProvider,
                     iptvUrlIdxProvider = currentIptvUrlIdxProvider,
+                    iptvUrlOrderProvider = currentIptvUrlOrderProvider,
                     currentProgrammesProvider = currentProgrammesProvider,
                 )
 

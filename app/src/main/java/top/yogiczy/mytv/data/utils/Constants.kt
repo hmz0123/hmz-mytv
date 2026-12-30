@@ -457,6 +457,26 @@ object Constants {
     const val VIDEO_PLAYER_LOAD_TIMEOUT = 1000L * 15 // 15秒
 
     /**
+     * 播放器首帧超时（毫秒）：prepare 后该时间内仍未出首帧即判定起播失败，交给上层换线
+     * 5500ms 比 15 秒加载超时更早介入，避免坏线路让用户干等；
+     * 与 8 秒「有声无画」看门狗、4 秒卡顿判定并存，互不替代（规范禁止放宽看门狗）。
+     */
+    const val VIDEO_PLAYER_FIRST_FRAME_TIMEOUT = 5500L
+
+    /**
+     * 直播档缓冲参数（毫秒），仅直播生效；点播沿用 Media3 默认值
+     *
+     * - 起播缓冲从 Media3 默认 2500ms 收紧到 1200ms：切台首帧更快；
+     * - 重缓冲阈值 2000ms：卡顿后恢复更快；
+     * - 缓冲下限 5000ms / 上限 20000ms（默认 50 秒）：3GB 内存设备上减少常驻缓冲占用。
+     * 代价是弱网下更容易触发卡顿换线，需实机确认。
+     */
+    const val LIVE_BUFFER_FOR_PLAYBACK_MS = 1200
+    const val LIVE_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 2000
+    const val LIVE_MIN_BUFFER_MS = 5000
+    const val LIVE_MAX_BUFFER_MS = 20000
+
+    /**
      * 界面 超时未操作自动关闭界面
      */
     const val UI_SCREEN_AUTO_CLOSE_DELAY = 1000L * 15 // 15秒

@@ -435,6 +435,8 @@ fun LeanbackMainContent(
                     channelNoProvider = { iptvGroupList.iptvIdx(mainContentState.currentIptv) + 1 },
                     currentIptvProvider = { mainContentState.currentIptv },
                     currentIptvUrlIdxProvider = { mainContentState.currentIptvUrlIdx },
+                    // 自动换源已不弹 Toast：临时面板按健康分序显示「线路 X/Y」作为唯一反馈
+                    currentIptvUrlOrderProvider = { mainContentState.urlOrder },
                     currentProgrammesProvider = { epgList.currentProgrammes(mainContentState.currentIptv) },
                     showProgrammeProgressProvider = { settingsViewModel.uiShowEpgProgrammeProgress },
                 )

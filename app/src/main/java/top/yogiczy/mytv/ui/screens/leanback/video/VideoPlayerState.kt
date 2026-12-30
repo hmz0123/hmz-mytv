@@ -37,10 +37,14 @@ class LeanbackVideoPlayerState(
     /** 播放意图（暂停/播放）：点播确认键切换播放暂停时用于展示正确状态 */
     var isPlaying by mutableStateOf(true)
 
-    fun prepare(url: String) {
+    /**
+     * 起播指定地址
+     * @param live true=直播（收紧缓冲档位），false=点播（沿用 Media3 默认缓冲）
+     */
+    fun prepare(url: String, live: Boolean = true) {
         error = null
         isPlaying = true
-        instance.prepare(url)
+        instance.prepare(url, live)
     }
 
     fun play() {
@@ -84,10 +88,10 @@ class LeanbackVideoPlayerState(
     }
 
     /** 重建播放器实例后再起播同一地址（直播「有声无画」兜底） */
-    fun rebuild(url: String) {
+    fun rebuild(url: String, live: Boolean = true) {
         error = null
         isPlaying = true
-        instance.rebuild(url)
+        instance.rebuild(url, live)
     }
 
     private val onReadyListeners = mutableListOf<() -> Unit>()

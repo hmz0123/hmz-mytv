@@ -294,7 +294,7 @@ class LeanbackMainContentState(
                 handleVodLineFault(reason = "该线路无声音（有画无声）")
                 return@onNoAudioFrame
             }
-            LeanbackToastState.I.showToast("当前线路无声音，正在自动切换线路")
+            // 自动换线不弹 Toast（降噪），只记日志
             log.w("检测到有画无声，扣分并切换线路：$currentIptv")
             handlePlaybackFault(reason = "无声音")
         }
@@ -358,7 +358,7 @@ class LeanbackMainContentState(
 
         if (noVideoFrameRebuiltUrl != url) {
             noVideoFrameRebuiltUrl = url
-            LeanbackToastState.I.showToast("画面异常（有声无画），正在重建播放器…")
+            // 自动兜底不弹 Toast（降噪）：过程只记日志，线路变化由临时信息面板呈现
             log.w("检测到有声无画，重建播放器：$url")
             // 重建属于播放器操作，必须在主线程且轻量（仅 release + build），网络与解析仍在后台
             runCatching { videoPlayerState.rebuild(url) }
@@ -372,7 +372,8 @@ class LeanbackMainContentState(
             return
         }
         noVideoFrameNoticeShown = true
-        LeanbackToastState.I.showToast("该线路无画面，正在自动切换线路")
+        // 自动换线不弹 Toast（降噪），只记日志
+        log.w("该线路无画面，自动切换线路：$url")
         handlePlaybackFault(reason = "无画面")
     }
 
@@ -486,7 +487,8 @@ class LeanbackMainContentState(
         reconnectWithoutBetterCount = 0
 
         log.i("$reason，自动切换线路：${_currentIptvUrlIdx + 1} -> ${bestUrlIdx + 1}")
-        LeanbackToastState.I.showToast("$reason，已自动切换线路")
+        // 自动换源不再弹 Toast（降噪）：线路变化由临时信息面板的「线路 X/Y」呈现，
+        // 终态（线路均不可用 / 音视频双轨缺失）才提示用户手动处理
 
         changeCurrentIptv(_currentIptv, bestUrlIdx, byAuto = true)
     }
@@ -704,7 +706,8 @@ class LeanbackMainContentState(
         // 起播新片/换线路时倍速回到原速，避免上一次的倍速残留到下一部片
         _vodPlaybackSpeed = 1f
         videoPlayerState.setPlaybackSpeed(1f)
-        videoPlayerState.prepare(request.playUrl)
+        // 点播沿用 Media3 默认缓冲档位（live=false），直播才使用收紧的起播缓冲
+        videoPlayerState.prepare(request.playUrl, live = false)
 
         val episodeText = if (request.hasMultipleEpisode) " · ${request.currentEpisode.name}" else ""
         val resumeText = if (pendingVodSeekMs > 0) "（从 ${formatDuration(pendingVodSeekMs)} 继续）" else ""
