@@ -28,11 +28,11 @@ import androidx.media3.exoplayer.rtsp.RtspMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.util.EventLogger
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import top.yogiczy.mytv.TlsTrustOverride
-import top.yogiczy.mytv.data.utils.Constants
 import top.yogiczy.mytv.ui.screens.leanback.video.LeanbackPlayerRegistry
 import top.yogiczy.mytv.ui.utils.SP
 import androidx.media3.common.PlaybackException as Media3PlaybackException
@@ -83,6 +83,9 @@ class LeanbackMedia3VideoPlayer(
 
     /** 当前底层 player 是否处于软解优先模式 */
     private var softwareDecodeEnabled = false
+
+    /** 已因「易绿屏 Format Profile」自动切过软解的线路：同一次播放不重复重建，用户手动切回硬解也尊重 */
+    private var greenScreenProfileHandledUrl: String? = null
 
     /**
      * 当前播放器实例使用的缓冲档位：true=直播档（收紧起播缓冲与缓冲上限），false=点播档（沿用 Media3 默认）
@@ -381,6 +384,34 @@ class LeanbackMedia3VideoPlayer(
         triggerDecoderUnsupported("4K 超出本机软解能力（$size）")
     }
 
+    /**
+     * 已知易绿屏的 Format Profile 自动走软解（判定见 [GreenScreenProfilePolicy]）
+     *
+     * 不在 AnalyticsListener 回调里直接释放 player：发到主线程下一帧再重建，
+     * 避免在 ExoPlayer 回调栈中 release 自身。同一线路只自动切一次，用户手动切回硬解后不再抢回控制权。
+     */
+    private fun detectGreenScreenProneProfile(format: Format) {
+        if (softwareDecodeEnabled || released) return
+        if (!GreenScreenProfilePolicy.isProne(
+                format.codecs,
+                format.sampleMimeType,
+                format.initializationData.firstOrNull(),
+            )
+        ) return
+        // 4K 及以上落软解违反解码器兜底策略，仍走既有的换线流程
+        if (DecoderFallbackPolicy.exceedsSoftDecodeCapability(format.width, format.height)) return
+
+        val url = videoPlayer.currentMediaItem?.localConfiguration?.uri?.toString() ?: return
+        if (greenScreenProfileHandledUrl == url) return
+        greenScreenProfileHandledUrl = url
+        log.w("检测到电视硬解易绿屏档位（${format.codecs ?: format.sampleMimeType}），直接切软解: $url")
+        // 显式用 Dispatchers.Main（非 immediate）：保证一定 post 到下一帧，不在此回调栈内释放 player
+        coroutineScope.launch(Dispatchers.Main) {
+            runCatching { setDecoderMode(url, true, liveProfile) }
+                .onFailure { log.e("易绿屏档位切软解失败", it) }
+        }
+    }
+
     private val playerListener = object : Player.Listener {
         override fun onVideoSizeChanged(videoSize: VideoSize) {
             triggerResolution(videoSize.width, videoSize.height)
@@ -499,6 +530,9 @@ class LeanbackMedia3VideoPlayer(
             triggerMetadata(metadata)
             // 自适应码流可能在播放中从 1080p 切到 4K，这里也要复查一次
             rejectSoftwareDecodeForUhd()
+            // H.264 High 10 等档位在本机硬解下会「声音正常、画面全绿」，Media3 不报错、
+            // 8 秒无画看门狗也不会触发；命中即写软解记忆名单并直接走软解（4K 仍按换线策略处理）
+            detectGreenScreenProneProfile(format)
         }
 
         override fun onVideoDecoderInitialized(
@@ -680,18 +714,49 @@ class LeanbackMedia3VideoPlayer(
         val preferSoftwareDecode = !DecoderFallbackPolicy.exceedsSoftDecodeCapability(
             activeVideoWidth, activeVideoHeight
         )
-        if (preferSoftwareDecode) {
-            synchronized(softwareDecodeUrls) {
-                softwareDecodeUrls.add(url)
-                // 上限保护：按最早加入顺序淘汰，避免长期运行累积过多失效线路地址
-                while (softwareDecodeUrls.size > Constants.VIDEO_PLAYER_SOFTWARE_DECODE_URL_MAX) {
-                    softwareDecodeUrls.remove(softwareDecodeUrls.first())
-                }
-                // 落 SP：重启后同一条线路直接软解优先，不再重走一遍 8 秒「有声无画」看门狗
-                SP.videoPlayerSoftwareDecodeUrlList = softwareDecodeUrls.toList()
-            }
-        }
+        if (preferSoftwareDecode) rememberSoftwareDecodeUrl(url)
         replacePlayer(preferSoftwareDecode, live)
+        prepare(url, live)
+    }
+
+    /** 记忆一条需要软解优先的线路（去重 + 上限 + 落 SP），重启后沿用同一解码器模式 */
+    private fun rememberSoftwareDecodeUrl(url: String) {
+        val updated = synchronized(softwareDecodeUrls) {
+            val next = SoftwareDecodePreference.remember(softwareDecodeUrls.toList(), url)
+            softwareDecodeUrls.clear()
+            softwareDecodeUrls.addAll(next)
+            SP.videoPlayerSoftwareDecodeUrlList = next
+            next
+        }
+        log.i("线路已加入软解记忆名单（${updated.size} 条）: $url")
+    }
+
+    override fun isSoftwareDecode(url: String): Boolean =
+        synchronized(softwareDecodeUrls) { url in softwareDecodeUrls }
+
+    /**
+     * 播放控制菜单「解码器：硬解 / 软解（绿屏修复）」的共用入口
+     *
+     * 切软解：立即写 SP 记忆名单并用软解优先选择器重建当前地址（下次重启自动沿用）；
+     * 切硬解：从名单移除并恢复硬解优先。4K 及以上不降软解，按 [DecoderFallbackPolicy] 走换线策略。
+     */
+    override fun setDecoderMode(url: String, preferSoftwareDecode: Boolean, live: Boolean) {
+        val allowed = !DecoderFallbackPolicy.exceedsSoftDecodeCapability(
+            activeVideoWidth, activeVideoHeight
+        )
+        val soft = preferSoftwareDecode && allowed
+        synchronized(softwareDecodeUrls) {
+            val next = if (soft) {
+                SoftwareDecodePreference.remember(softwareDecodeUrls.toList(), url)
+            } else {
+                // 4K 或用户切回硬解：都不保留软解记忆
+                SoftwareDecodePreference.forget(softwareDecodeUrls.toList(), url)
+            }
+            softwareDecodeUrls.clear()
+            softwareDecodeUrls.addAll(next)
+            SP.videoPlayerSoftwareDecodeUrlList = next
+        }
+        replacePlayer(soft, live)
         prepare(url, live)
     }
 

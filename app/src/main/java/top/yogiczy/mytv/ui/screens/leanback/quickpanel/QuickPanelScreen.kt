@@ -55,6 +55,9 @@ fun LeanbackQuickPanelScreen(
     videoPlayerMetadataProvider: () -> LeanbackVideoPlayer.Metadata = { LeanbackVideoPlayer.Metadata() },
     videoPlayerAspectRatioProvider: () -> Float = { 16f / 9f },
     onChangeVideoPlayerAspectRatio: (Float) -> Unit = {},
+    isSoftwareDecodeProvider: () -> Boolean = { false },
+    onToggleDecoder: () -> Unit = {},
+    onBlacklistCurrentLine: () -> Unit = {},
     onIptvUrlIdxChange: (Int) -> Unit = {},
     onClearCache: () -> Unit = {},
     onMoreSettings: () -> Unit = {},
@@ -143,6 +146,20 @@ fun LeanbackQuickPanelScreen(
                     LeanbackQuickPanelActionVideoAspectRatio(
                         videoPlayerAspectRatioProvider = videoPlayerAspectRatioProvider,
                         onChangeVideoPlayerAspectRatio = onChangeVideoPlayerAspectRatio,
+                    )
+
+                    // 解码器切换（直播/点播通用逻辑）：绿屏流不触发无画看门狗，只能由用户一键切软解
+                    LeanbackQuickPanelButton(
+                        titleProvider = {
+                            "解码器：${if (isSoftwareDecodeProvider()) "软解" else "硬解"}（绿屏修复）"
+                        },
+                        onSelect = onToggleDecoder,
+                    )
+
+                    // 马赛克/串台线路：按当前频道名 + URL 精准拉黑 24 小时后自动切备用线
+                    LeanbackQuickPanelButton(
+                        titleProvider = { "拉黑当前线路" },
+                        onSelect = onBlacklistCurrentLine,
                     )
 
                     LeanbackQuickPanelButton(

@@ -104,7 +104,8 @@ fun LeanbackQuickPanelIptvChannelsDialog(
                             // 序号仍用线路的真实下标，方便和播放信息栏的「线路x/y」对上
                             urlIndex = urlIdx,
                             isSelected = urlIdx == iptvUrlIdx,
-                            healthScore = IptvHealthRepository.scoreOf(iptv.urlList[urlIdx]),
+                            // 传当前频道名：被拉黑的线路在本频道下按 0 分显示（沉底），其它频道不受影响
+                            healthScore = IptvHealthRepository.scoreOf(iptv.urlList[urlIdx], iptv.name),
                             focusRequester = focusRequester,
                             onSelect = {
                                 onDismissRequest()

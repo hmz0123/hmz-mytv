@@ -69,6 +69,10 @@ object HttpServer : Loggable() {
     var pendingInstallApkPath by mutableStateOf<String?>(null)
         private set
 
+    /** 最近一次上传包在公共 Download 目录的副本路径：安装器拉起失败时供用户手动查找 */
+    var lastUploadedDownloadPath by mutableStateOf<String?>(null)
+        private set
+
     fun start(context: Context, showToast: (String) -> Unit) {
         // 重复调用（如 Activity 重建）不再重复监听端口
         if (server != null) return
@@ -351,8 +355,22 @@ object HttpServer : Loggable() {
                 }
 
                 pendingInstallApkPath = uploadedApkFile.path
-                showToast("网页上传了安装包，请在电视上确认安装")
                 log.i("已接收安装包，等待电视端确认安装")
+                // 备份到公共 Download 属于大文件磁盘拷贝：放 IO 线程，避免阻塞设置服务的事件线程。
+                // 系统安装器 / 未知来源权限出问题时，用户仍能按提示去公共 Download 手动安装
+                CoroutineScope(Dispatchers.IO).launch {
+                    val downloadPath = ApkInstaller.saveToPublicDownloads(context, uploadedApkFile)
+                    lastUploadedDownloadPath = downloadPath
+                    if (!ApkInstaller.canInstallUnknownSources(context)) {
+                        showToast("请在系统设置-安全中允许安装未知来源应用")
+                    } else {
+                        showToast(
+                            if (downloadPath != null) "安装包已保存至 $downloadPath，请在电视上确认安装"
+                            else "网页上传了安装包，请在电视上确认安装"
+                        )
+                    }
+                    log.i("安装包公共 Download 副本：$downloadPath")
+                }
             }.onFailure { log.e("处理上传安装包失败", it) }
         }
 

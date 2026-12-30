@@ -667,7 +667,7 @@ class LeanbackMainContentState(
      * 刷新沉底排序：按健康分重新计算线路显示顺序（只读内存，主线程可安全调用）
      */
     private fun refreshUrlOrder() {
-        _urlOrder = IptvHealthRepository.orderUrlIndices(_currentIptv.urlList)
+        _urlOrder = IptvHealthRepository.orderUrlIndices(_currentIptv.urlList, _currentIptv.name)
     }
 
     /**
@@ -686,20 +686,22 @@ class LeanbackMainContentState(
         // 当前线路已被判定失败：进入「刚失败」冷却期，冷却内不再被自动选中（手动切线路不受影响）
         IptvHealthRepository.markPlayFailed(playingUrl)
 
-        val currentScore = IptvHealthRepository.scoreOf(playingUrl)
+        val channelName = _currentIptv.name
+        val currentScore = IptvHealthRepository.scoreOf(playingUrl, channelName)
 
         val bestUrlIdx = _urlOrder.firstOrNull { idx ->
             idx != _currentIptvUrlIdx &&
                     !IptvHealthRepository.isCoolingDown(_currentIptv.urlList[idx]) &&
                     !IptvHealthRepository.isUrlInvalid(_currentIptv.urlList[idx]) &&
-                    IptvHealthRepository.scoreOf(_currentIptv.urlList[idx]) > currentScore
+                    !IptvHealthRepository.isBlacklistedForChannel(channelName, _currentIptv.urlList[idx]) &&
+                    IptvHealthRepository.scoreOf(_currentIptv.urlList[idx], channelName) > currentScore
         }
             // 无更高分时先试其它未沉底线路（分数可略低），仍受下方自动切源窗口限流
             ?: _urlOrder.firstOrNull { idx ->
                 idx != _currentIptvUrlIdx &&
                         !IptvHealthRepository.isCoolingDown(_currentIptv.urlList[idx]) &&
                         !IptvHealthRepository.isUrlInvalid(_currentIptv.urlList[idx]) &&
-                        !IptvHealthRepository.isSunk(_currentIptv.urlList[idx])
+                        !IptvHealthRepository.isSunk(_currentIptv.urlList[idx], channelName)
             }
 
         if (bestUrlIdx == null) {
@@ -769,7 +771,13 @@ class LeanbackMainContentState(
 
         probeJob?.cancel()
         probeJob = coroutineScope.launch {
-            runCatching { IptvHealthRepository.probe(urlList, excludeUrl = currentUrl) }
+            runCatching {
+                IptvHealthRepository.probe(
+                    urlList,
+                    excludeUrl = currentUrl,
+                    channelName = _currentIptv.name,
+                )
+            }
                 .onSuccess {
                     // 频道已切换时不再刷新排序，避免把上一个频道的顺序套到新频道上
                     if (_currentIptv.urlList === urlList) refreshUrlOrder()
@@ -852,27 +860,31 @@ class LeanbackMainContentState(
         val urlList = iptv.urlList
         if (urlList.isEmpty()) return 0
 
-        val lastGoodIdx = channelLineMemory.lastGoodUrl(iptv.name)
+        val channelName = iptv.name
+        val lastGoodIdx = channelLineMemory.lastGoodUrl(channelName)
             ?.let { urlList.indexOf(it) }
             ?.takeIf { idx ->
                 idx >= 0 &&
                         !IptvHealthRepository.isCoolingDown(urlList[idx]) &&
                         !IptvHealthRepository.isUrlInvalid(urlList[idx]) &&
-                        !IptvHealthRepository.isSunk(urlList[idx])
+                        !IptvHealthRepository.isBlacklistedForChannel(channelName, urlList[idx]) &&
+                        !IptvHealthRepository.isSunk(urlList[idx], channelName)
             } ?: -1
         val rememberedIdx = urlList.indexOfFirst {
             !IptvHealthRepository.isCoolingDown(it) &&
                     !IptvHealthRepository.isUrlInvalid(it) &&
+                    !IptvHealthRepository.isBlacklistedForChannel(channelName, it) &&
                     SP.iptvPlayableHostList.contains(getUrlHost(it))
         }
-        val orderedIndices = IptvHealthRepository.orderUrlIndices(urlList)
+        val orderedIndices = IptvHealthRepository.orderUrlIndices(urlList, channelName)
 
         return when {
             lastGoodIdx >= 0 -> lastGoodIdx
             rememberedIdx >= 0 -> rememberedIdx
             else -> orderedIndices.firstOrNull {
                 !IptvHealthRepository.isCoolingDown(urlList[it]) &&
-                        !IptvHealthRepository.isUrlInvalid(urlList[it])
+                        !IptvHealthRepository.isUrlInvalid(urlList[it]) &&
+                        !IptvHealthRepository.isBlacklistedForChannel(channelName, urlList[it])
             }
                 ?: orderedIndices.firstOrNull()
                 ?: 0
@@ -957,7 +969,7 @@ class LeanbackMainContentState(
         // 自动切源已自行提示、换台（iptv 变化）由临时面板展示，这里都不重复弹。
         // X 取健康分序里的位置：排序后原始下标已经不能代表「当前是第几路」。
         if (!byAuto && urlIdx != null && iptv === _currentIptv && _currentIptv.urlList.size > 1) {
-            val order = IptvHealthRepository.orderUrlIndices(_currentIptv.urlList)
+            val order = IptvHealthRepository.orderUrlIndices(_currentIptv.urlList, _currentIptv.name)
             val position = LiveLineOrder.displayPosition(order, _currentIptvUrlIdx)
             LeanbackToastState.I.showToast("线路 $position/${_currentIptv.urlList.size}")
         }
@@ -992,9 +1004,9 @@ class LeanbackMainContentState(
             return
         }
 
-        val order = IptvHealthRepository.orderUrlIndices(urlList)
+        val order = IptvHealthRepository.orderUrlIndices(urlList, _currentIptv.name)
         val target = LiveLineOrder.neighbor(order, _currentIptvUrlIdx, step) { idx ->
-            IptvHealthRepository.isSunk(urlList[idx])
+            IptvHealthRepository.isSunk(urlList[idx], _currentIptv.name)
         }
         if (target == null) {
             LeanbackToastState.I.showToast("没有其它可用线路")
@@ -1002,6 +1014,71 @@ class LeanbackMainContentState(
         }
 
         changeCurrentIptv(_currentIptv, target)
+    }
+
+    /**
+     * 遥控器「拉黑当前线路」（马赛克 / 串台）
+     *
+     * 按「当前归一化频道名 + URL」精准拉黑 24 小时：只在当前频道名下跳过并沉底，
+     * 不写全局地址失效名单、不改全局健康分，因此同一 URL 属于其它频道时不会被误伤。
+     * 拉黑后立即切到下一条健康备用线，避免下次切台又踩到同一条劣质线路。
+     */
+    fun blacklistCurrentLine() {
+        val url = currentUrl() ?: return
+        val channelName = _currentIptv.name
+        IptvHealthRepository.blacklistForChannel(channelName, url)
+        log.w("用户拉黑当前线路（频道维度 24 小时）: $channelName / $url")
+
+        resetSwitchGuards()
+        refreshUrlOrder()
+        val nextIdx = _urlOrder.firstOrNull { idx ->
+            idx != _currentIptvUrlIdx &&
+                    !IptvHealthRepository.isCoolingDown(_currentIptv.urlList[idx]) &&
+                    !IptvHealthRepository.isUrlInvalid(_currentIptv.urlList[idx]) &&
+                    !IptvHealthRepository.isBlacklistedForChannel(channelName, _currentIptv.urlList[idx]) &&
+                    !IptvHealthRepository.isSunk(_currentIptv.urlList[idx], channelName)
+        }
+        if (nextIdx == null) {
+            LeanbackToastState.I.showToast("已拉黑当前线路（24 小时），但没有其它健康线路")
+            return
+        }
+
+        LeanbackToastState.I.showToast("已拉黑当前线路（24 小时），正在切换备用线路")
+        changeCurrentIptv(_currentIptv, nextIdx, byAuto = true)
+    }
+
+    /**
+     * 播放控制菜单「解码器：硬解 / 软解（绿屏修复）」切换（直播与点播通用）
+     *
+     * 绿屏流在 Media3 里仍算「有画面渲染」，不会触发 8 秒无画看门狗，只能由用户一键切软解：
+     * 播放器会立即把当前线路写入 SP 软解记忆名单（上限 32 条），并用软解重建当前地址，
+     * 下次重启再播这条线路自动沿用软解。切回硬解则从名单移除。
+     * 4K 及以上不降软解（本机软解上限约 2K），按既有解码器兜底策略走换线流程。
+     */
+    fun toggleDecoderMode() {
+        val live = !_isVodPlayback
+        val url = if (live) currentUrl() else _vodRequest.playUrl
+        if (url.isNullOrBlank()) {
+            LeanbackToastState.I.showToast("当前没有可切换的线路")
+            return
+        }
+
+        val targetSoftware = !videoPlayerState.isSoftwareDecode
+        videoPlayerState.setDecoderMode(url, targetSoftware, live)
+
+        when {
+            targetSoftware && !videoPlayerState.isSoftwareDecode -> {
+                // 4K 及以上：软解也放不动，放弃这条线路而不是静默重连
+                if (live) switchToBestUrl(reason = "4K 超出本机解码能力", allowReconnect = false)
+                else handleVodLineFault(reason = "该线路 4K 超出本机解码能力")
+                LeanbackToastState.I.showToast("4K 及以上不支持软解，正在切换线路")
+            }
+
+            videoPlayerState.isSoftwareDecode ->
+                LeanbackToastState.I.showToast("已切换软解（绿屏修复），本线路将被持久记忆")
+
+            else -> LeanbackToastState.I.showToast("已切换硬解")
+        }
     }
 
     /** ==================== 点播播放控制 ==================== */

@@ -66,6 +66,8 @@ fun LeanbackVodEpisodePanel(
     onExitVod: () -> Unit = {},
     onCycleSpeed: () -> Unit = {},
     onLineSelect: (VodPlayLine) -> Unit = {},
+    isSoftwareDecode: Boolean = false,
+    onToggleDecoder: () -> Unit = {},
     speed: Float = 1f,
     modifier: Modifier = Modifier,
 ) {
@@ -120,6 +122,11 @@ fun LeanbackVodEpisodePanel(
                 LeanbackActionButton(text = "从头播放本集", onSelect = onRestart)
                 LeanbackActionButton(text = "倍速 ${formatSpeed(speed)}", onSelect = onCycleSpeed)
                 LeanbackActionButton(text = "退出点播", onSelect = onExitVod)
+                // 与直播快捷面板共用解码器切换逻辑：绿屏修复，切软解即写持久名单并重建当前地址
+                LeanbackActionButton(
+                    text = "解码器：${if (isSoftwareDecode) "软解" else "硬解"}（绿屏修复）",
+                    onSelect = onToggleDecoder,
+                )
                 Spacer(modifier = Modifier.width(4.dp))
                 Text(
                     text = if (request.hasMultipleEpisode) {

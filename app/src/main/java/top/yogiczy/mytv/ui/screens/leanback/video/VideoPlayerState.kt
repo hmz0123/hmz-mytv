@@ -37,6 +37,10 @@ class LeanbackVideoPlayerState(
     /** 播放意图（暂停/播放）：点播确认键切换播放暂停时用于展示正确状态 */
     var isPlaying by mutableStateOf(true)
 
+    /** 当前线路是否处于软解优先模式：播放控制菜单（直播/点播通用）据此显示「硬解 / 软解」 */
+    var isSoftwareDecode by mutableStateOf(false)
+        private set
+
     /**
      * 本次暂停是否由「退到后台」自动触发
      * ON_RESUME 只恢复这类暂停，绝不覆盖用户手动按确认键造成的暂停
@@ -52,6 +56,7 @@ class LeanbackVideoPlayerState(
         isPlaying = true
         pausedByBackground = false
         instance.prepare(url, live)
+        isSoftwareDecode = instance.isSoftwareDecode(url)
     }
 
     fun play() {
@@ -132,6 +137,20 @@ class LeanbackVideoPlayerState(
         isPlaying = true
         pausedByBackground = false
         instance.rebuild(url, live)
+        isSoftwareDecode = instance.isSoftwareDecode(url)
+    }
+
+    /**
+     * 手动切换硬解/软解（绿屏修复）：写持久记忆名单并用新的解码器模式重建当前地址。
+     * 状态从播放器实例回读，4K 及以上被 [top.yogiczy.mytv.ui.screens.leanback.video.player.DecoderFallbackPolicy]
+     * 拒绝降软解时菜单仍显示硬解，避免出现「按了却没生效」的假状态。
+     */
+    fun setDecoderMode(url: String, preferSoftwareDecode: Boolean, live: Boolean = true) {
+        error = null
+        isPlaying = true
+        pausedByBackground = false
+        instance.setDecoderMode(url, preferSoftwareDecode, live)
+        isSoftwareDecode = instance.isSoftwareDecode(url)
     }
 
     private val onReadyListeners = mutableListOf<() -> Unit>()

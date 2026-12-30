@@ -41,6 +41,12 @@ object IptvHealthRepository {
     /** 「地址失效」名单：401/403/404/410 的线路 24 小时内不参与自动选源，落 SP 跨重启生效 */
     private val urlInvalidList = LiveUrlInvalidList(Constants.LIVE_URL_INVALID_TTL_MS)
 
+    /**
+     * 「遥控器拉黑」黑名单：按「归一化频道名 + URL」记录，24 小时内只在当前频道名下跳过并沉底，
+     * 不对该 URL 做全局封杀（串台线路可能本身属于其它频道），落 SP 跨重启生效
+     */
+    private val channelBlacklist = LiveChannelUrlBlacklist(Constants.LIVE_URL_INVALID_TTL_MS)
+
     /** 写库串行化，避免同一条线路并发写入乱序 */
     private val writeMutex = Mutex()
 
@@ -74,6 +80,7 @@ object IptvHealthRepository {
         runCatching {
             dao?.getAll()?.forEach { scoreCache[it.url] = it.healthScore }
             urlInvalidList.restore(SP.iptvInvalidUrlLines)
+            channelBlacklist.restore(SP.iptvChannelUrlBlacklistLines)
             log.i("直播源健康分加载完成：${scoreCache.size}条")
         }.onFailure {
             log.e("加载直播源健康分失败", it)
@@ -94,6 +101,26 @@ object IptvHealthRepository {
     fun isUrlInvalid(url: String): Boolean = urlInvalidList.isInvalid(url)
 
     /**
+     * 遥控器「拉黑当前线路」：把该 URL 记入当前归一化频道名下的 24 小时黑名单并落 SP。
+     * 不改全局健康分、不加入全局失效名单——只在这个频道里扣分沉底，避免误伤其它频道。
+     */
+    fun blacklistForChannel(channelName: String, url: String) {
+        if (channelName.isBlank() || url.isBlank()) return
+        channelBlacklist.mark(channelName, url)
+        persistChannelBlacklist()
+    }
+
+    /** 该线路在当前频道名下是否被拉黑（纯内存读取） */
+    fun isBlacklistedForChannel(channelName: String, url: String): Boolean =
+        channelBlacklist.isBlacklisted(channelName, url)
+
+    /** 频道维度黑名单落 SP（apply 异步写入，不阻塞调用线程） */
+    private fun persistChannelBlacklist() {
+        runCatching { SP.iptvChannelUrlBlacklistLines = channelBlacklist.serialize() }
+            .onFailure { log.e("写入频道维度黑名单失败", it) }
+    }
+
+    /**
      * 订阅源文本更新后清理过期记录
      *
      * - 解除「已不在源里」的地址失效标记（源端重新下发新地址时不应被旧标记拖累）；
@@ -103,6 +130,8 @@ object IptvHealthRepository {
         runCatching {
             val prunedInvalid = urlInvalidList.prune(validUrls)
             if (prunedInvalid > 0) persistInvalidList()
+            val prunedBlacklisted = channelBlacklist.pruneUrls(validUrls)
+            if (prunedBlacklisted > 0) persistChannelBlacklist()
 
             val staleScores = scoreCache.keys.filter { it !in validUrls }
             staleScores.forEach { url ->
@@ -126,8 +155,13 @@ object IptvHealthRepository {
 
     /**
      * 读取线路健康分（未记录过视为初始 100 分），纯内存读取
+     *
+     * 传 [channelName] 时叠加「频道维度黑名单」：被当前频道拉黑的线路按 0 分（沉底）处理，
+     * 只在本次频道排序里扣分，不写回全局分数镜像，也不影响其它频道。
      */
-    fun scoreOf(url: String): Int = scoreCache[url] ?: Constants.LIVE_HEALTH_INITIAL
+    fun scoreOf(url: String, channelName: String = ""): Int =
+        if (channelName.isNotBlank() && isBlacklistedForChannel(channelName, url)) 0
+        else scoreCache[url] ?: Constants.LIVE_HEALTH_INITIAL
 
     /**
      * 读取全部线路健康分快照（供「源健康度」面板展示），纯内存读取，只返回已记录过的线路
@@ -137,7 +171,8 @@ object IptvHealthRepository {
     /**
      * 线路是否已低于沉底阈值
      */
-    fun isSunk(url: String): Boolean = scoreOf(url) < Constants.LIVE_HEALTH_SINK_THRESHOLD
+    fun isSunk(url: String, channelName: String = ""): Boolean =
+        scoreOf(url, channelName) < Constants.LIVE_HEALTH_SINK_THRESHOLD
 
     /**
      * 标记线路刚刚播放失败：冷却期内不参与自动选源（手动切线路不受限制）
@@ -158,10 +193,10 @@ object IptvHealthRepository {
      * 按健康分对线路下标排序（稳定排序，主线程可直接调用，只读内存）
      * 排序规则：未沉底（>=40 分）的线路排在前面，同组内按分数降序；低于 40 分的线路统一沉底
      */
-    fun orderUrlIndices(urlList: List<String>): List<Int> =
+    fun orderUrlIndices(urlList: List<String>, channelName: String = ""): List<Int> =
         urlList.indices.sortedWith(
-            compareByDescending<Int> { if (isSunk(urlList[it])) 0 else 1 }
-                .thenByDescending { scoreOf(urlList[it]) }
+            compareByDescending<Int> { if (isSunk(urlList[it], channelName)) 0 else 1 }
+                .thenByDescending { scoreOf(urlList[it], channelName) }
         )
 
     /**
@@ -190,13 +225,14 @@ object IptvHealthRepository {
      * 「刚失败」冷却期内的线路直接跳过：既不让探活把刚被播放判定失败的线路分数拉回，
      * 也不重复扣分（播放表现比探活更可信），顺带省下这次请求的带宽。
      */
-    suspend fun probe(urlList: List<String>, excludeUrl: String? = null) =
+    suspend fun probe(urlList: List<String>, excludeUrl: String? = null, channelName: String = "") =
         withContext(Dispatchers.IO) {
             val targets = urlList.filter {
                 it.isNotBlank() &&
                         it != excludeUrl &&
                         !failureCooldown.isCoolingDown(it) &&
-                        !urlInvalidList.isInvalid(it)
+                        !urlInvalidList.isInvalid(it) &&
+                        !channelBlacklist.isBlacklisted(channelName, it)
             }.distinct()
             if (targets.isEmpty()) return@withContext
 

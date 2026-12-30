@@ -69,6 +69,9 @@ object SP {
         /** 直播线路「地址失效」名单（地址 + 失效截止时间戳，换行拼接） */
         IPTV_INVALID_URL_LINES,
 
+        /** 直播劣质线路「频道维度黑名单」（归一化频道名 + 地址 + 失效截止时间戳，换行拼接） */
+        IPTV_CHANNEL_URL_BLACKLIST_LINES,
+
         /** 直播源历史列表 */
         IPTV_SOURCE_URL_HISTORY_LIST,
 
@@ -263,6 +266,15 @@ object SP {
     var iptvInvalidUrlLines: String
         get() = sp.getString(KEY.IPTV_INVALID_URL_LINES.name, "") ?: ""
         set(value) = sp.edit().putString(KEY.IPTV_INVALID_URL_LINES.name, value).apply()
+
+    /**
+     * 直播劣质线路「频道维度黑名单」（`归一化频道名\t地址\t失效截止时间戳`，换行拼接）
+     * 由 [top.yogiczy.mytv.data.repositories.iptv.IptvHealthRepository] 维护：
+     * 用户按遥控器拉黑马赛克/串台线路时，只在当前频道名下 24 小时跳过并沉底，不做全局封杀。
+     */
+    var iptvChannelUrlBlacklistLines: String
+        get() = sp.getString(KEY.IPTV_CHANNEL_URL_BLACKLIST_LINES.name, "") ?: ""
+        set(value) = sp.edit().putString(KEY.IPTV_CHANNEL_URL_BLACKLIST_LINES.name, value).apply()
 
     /** 直播源历史列表 */
     var iptvSourceUrlHistoryList: Set<String>

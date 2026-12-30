@@ -498,6 +498,9 @@ fun LeanbackMainContent(
                 videoPlayerMetadataProvider = { videoPlayerState.metadata },
                 videoPlayerAspectRatioProvider = { videoPlayerState.aspectRatio },
                 onChangeVideoPlayerAspectRatio = { videoPlayerState.aspectRatio = it },
+                isSoftwareDecodeProvider = { videoPlayerState.isSoftwareDecode },
+                onToggleDecoder = { mainContentState.toggleDecoderMode() },
+                onBlacklistCurrentLine = { mainContentState.blacklistCurrentLine() },
                 onIptvUrlIdxChange = {
                     mainContentState.changeCurrentIptv(
                         iptv = mainContentState.currentIptv,
@@ -601,6 +604,8 @@ fun LeanbackMainContent(
                 onCycleSpeed = { mainContentState.cycleVodPlaybackSpeed() },
                 // 播放中主动换源：继承当前播放进度，并按集名对齐同一集
                 onLineSelect = { mainContentState.switchVodLine(it) },
+                isSoftwareDecode = videoPlayerState.isSoftwareDecode,
+                onToggleDecoder = { mainContentState.toggleDecoderMode() },
                 speed = mainContentState.vodPlaybackSpeed,
                 onExitVod = { exitVodToOrigin() },
             )
@@ -651,14 +656,24 @@ fun LeanbackMainContent(
         LeanbackConfirmDialog(
             showDialogProvider = { HttpServer.pendingInstallApkPath != null },
             titleProvider = { "安装网页推送的安装包？" },
-            textProvider = { "安装包已校验包名与签名；仅当这是你自己上传的包时才确认安装。" },
+            textProvider = {
+                val backup = HttpServer.lastUploadedDownloadPath
+                "安装包已校验包名与签名；仅当这是你自己上传的包时才确认安装。" +
+                        (backup?.let { "\n已备份至 $it，可在系统文件管理中手动安装" }.orEmpty())
+            },
             confirmText = "安装",
             dismissText = "取消",
             onConfirm = {
                 val apkPath = HttpServer.pendingInstallApkPath
                 HttpServer.clearPendingInstall()
-                if (apkPath != null && !ApkInstaller.installApk(context, apkPath)) {
-                    LeanbackToastState.I.showToast("安装包校验失败，已拒绝安装")
+                if (apkPath != null) {
+                    // 未授予未知来源安装权限、或调起系统安装器失败：明确引导到系统设置开启。
+                    // 上传阶段已做包名/签名校验，走到这里的失败基本是权限/安装器问题
+                    if (!ApkInstaller.canInstallUnknownSources(context) ||
+                        !ApkInstaller.installApk(context, apkPath)
+                    ) {
+                        LeanbackToastState.I.showToast("请在系统设置-安全中允许安装未知来源应用")
+                    }
                 }
             },
             onDismiss = {

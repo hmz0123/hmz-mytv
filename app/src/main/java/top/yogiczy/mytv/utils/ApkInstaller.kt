@@ -1,6 +1,7 @@
 package top.yogiczy.mytv.utils
 
 import android.annotation.SuppressLint
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInfo
@@ -8,6 +9,8 @@ import android.content.pm.PackageManager
 import android.content.pm.Signature
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import androidx.core.content.FileProvider
 import java.io.File
 
@@ -62,6 +65,52 @@ object ApkInstaller : Loggable() {
     }.getOrElse {
         log.e("拉起安装器失败: $filePath", it)
         false
+    }
+
+    /** 是否已允许安装未知来源应用（API 26 以下无需该权限） */
+    fun canInstallUnknownSources(context: Context): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            context.packageManager.canRequestPackageInstalls()
+        } else true
+
+    /**
+     * 把网页接收到的安装包复制一份到公共 Download 目录
+     *
+     * 拉起系统安装器失败（例如未授予未知来源安装权限）时，用户仍能在电视的文件管理里
+     * 手动找到这个包：Android 10+ 通过 MediaStore.Downloads 写入，旧版写公共 Download 目录。
+     * 复制失败只记日志（已有待确认安装包不受影响），绝不抛异常影响播放。
+     *
+     * @return 供提示展示的相对路径（如 Download/hmz-mytv-upload.apk），失败返回 null
+     */
+    fun saveToPublicDownloads(context: Context, file: File): String? = runCatching {
+        if (!file.exists() || file.length() <= 0L) return@runCatching null
+        val name = "hmz-mytv-${System.currentTimeMillis()}.apk"
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, name)
+                put(MediaStore.Downloads.MIME_TYPE, "application/vnd.android.package-archive")
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val uri = context.contentResolver.insert(
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI, values,
+            ) ?: return@runCatching null
+            val output = context.contentResolver.openOutputStream(uri) ?: return@runCatching null
+            output.use { file.inputStream().use { input -> input.copyTo(it) } }
+            values.clear()
+            values.put(MediaStore.Downloads.IS_PENDING, 0)
+            context.contentResolver.update(uri, values, null, null)
+        } else {
+            val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                ?: return@runCatching null
+            if (!dir.isDirectory && !dir.mkdirs()) return@runCatching null
+            file.copyTo(File(dir, name), overwrite = true)
+        }
+
+        "Download/$name"
+    }.getOrElse {
+        log.e("保存安装包到公共 Download 目录失败", it)
+        null
     }
 
     /**

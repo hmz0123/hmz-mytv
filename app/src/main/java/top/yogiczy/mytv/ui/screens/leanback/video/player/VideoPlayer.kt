@@ -94,6 +94,15 @@ abstract class LeanbackVideoPlayer(
      */
     abstract fun rebuild(url: String, live: Boolean = true)
 
+    /** 当前线路是否处于软解优先模式（播放控制菜单据此显示「硬解 / 软解」） */
+    abstract fun isSoftwareDecode(url: String): Boolean
+
+    /**
+     * 手动切换解码器：写「需要软解优先」持久名单，并用新的解码器模式重建当前地址。
+     * 直播与点播共用同一入口，由 [live] 决定是否使用收紧的直播缓冲档位。
+     */
+    abstract fun setDecoderMode(url: String, preferSoftwareDecode: Boolean, live: Boolean = true)
+
     private val onResolutionListeners = mutableListOf<(width: Int, height: Int) -> Unit>()
     private val onErrorListeners = mutableListOf<(error: PlaybackException?) -> Unit>()
     private val onReadyListeners = mutableListOf<() -> Unit>()
