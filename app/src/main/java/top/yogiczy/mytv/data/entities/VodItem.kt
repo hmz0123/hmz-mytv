@@ -156,6 +156,13 @@ data class VodPlaybackRequest(
      * 改为展示「需在网盘 App 内登录授权」的说明面板
      */
     val pan: VodPanInfo = VodPanInfo.NONE,
+
+    /**
+     * 是否来自「观看历史直达续播」
+     * 历史里只留了上次那一条线路：全部线路失败时不展示失败面板，
+     * 直接回退详情页重新聚合搜索（由上层消费该标记）
+     */
+    val fromHistoryDirect: Boolean = false,
 ) {
     /** 当前集（无分集时返回一个占位集，保证播放与进度记录有稳定的名字） */
     val currentEpisode: VodEpisode
@@ -194,6 +201,21 @@ data class VodPlaybackProgress(
 
     /** 更新时间（毫秒时间戳） */
     val updatedAt: Long = 0L,
+
+    /**
+     * 上次播放所在线路名（可空：旧 JSON 没有该字段，缺失时按「未知线路」处理）
+     * 观看历史据此直达续播，并在原线路失效时沿用自动换线
+     */
+    val lineName: String? = null,
+
+    /**
+     * 上次播放的直链地址（可空：旧 JSON 没有该字段）
+     * 观看历史点击时若有有效地址则直接秒开续播，省掉详情页的聚合搜索等待
+     */
+    val playUrl: String? = null,
+
+    /** 上次播放的集下标（可空：旧 JSON 没有该字段） */
+    val episodeIndex: Int? = null,
 ) {
     /**
      * 进度是否值得续播：位置太靠前（刚打开就退出）或已接近结尾都视为「不用续播」

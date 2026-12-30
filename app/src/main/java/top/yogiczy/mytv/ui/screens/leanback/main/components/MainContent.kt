@@ -54,6 +54,7 @@ import top.yogiczy.mytv.ui.screens.leanback.video.rememberLeanbackVideoPlayerSta
 import top.yogiczy.mytv.ui.screens.leanback.vod.LeanbackVodEpisodePanel
 import top.yogiczy.mytv.ui.screens.leanback.vod.LeanbackVodPanNoticePanel
 import top.yogiczy.mytv.ui.screens.leanback.vod.LeanbackVodPlaybackFailedPanel
+import top.yogiczy.mytv.ui.screens.leanback.vod.LeanbackVodResolutionBadge
 import top.yogiczy.mytv.ui.screens.leanback.vod.LeanbackVodSearchScreen
 import top.yogiczy.mytv.ui.screens.leanback.vod.LeanbackVodSeekBarOverlay
 import top.yogiczy.mytv.ui.screens.leanback.vod.LeanbackVodSeekInputOverlay
@@ -153,6 +154,13 @@ fun LeanbackMainContent(
             // 退出点播后直播间可能是空的（启动零网络直接看点播），补一次按需加载
             onRequestIptvSource()
         }
+    }
+
+    // 观看历史直达续播：原线路与备用线路全部失败时回退详情页重新聚合搜索（不展示失败面板）
+    LaunchedEffect(mainContentState.vodHistoryFallbackPending) {
+        if (!mainContentState.vodHistoryFallbackPending) return@LaunchedEffect
+        mainContentState.consumeVodHistoryFallback()
+        exitVodToOrigin()
     }
     /**
      * 呼出左侧频道列表：直接展开当前播放频道所属分组，
@@ -553,6 +561,31 @@ fun LeanbackMainContent(
                 if (vodSeekBar != null) {
                     LeanbackVodSeekBarOverlay(
                         state = vodSeekBar,
+                        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 72.dp),
+                    )
+                }
+            }
+        }
+
+        // 点播暂停：复用同一个进度条浮层显示「已暂停」+ 实时当前时间/总时长，
+        // 并在左上角同步显示分辨率角标；恢复播放立即隐藏，与选集/失败面板互斥
+        val vodPauseBar = mainContentState.vodPauseBar
+        val vodResolutionBadge = mainContentState.vodResolutionBadge
+        LeanbackVisible({
+            mainContentState.isVodPlayback
+                    && mainContentState.isVodPaused
+                    && mainContentState.vodSeekInput.isEmpty()
+                    && !mainContentState.isVodPanelVisible
+                    && !mainContentState.isVodPlaybackFailed
+        }) {
+            Box(Modifier.fillMaxSize()) {
+                LeanbackVodResolutionBadge(
+                    badge = vodResolutionBadge,
+                    modifier = Modifier.align(Alignment.TopStart).padding(start = 48.dp, top = 40.dp),
+                )
+                if (vodPauseBar != null) {
+                    LeanbackVodSeekBarOverlay(
+                        state = vodPauseBar,
                         modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 72.dp),
                     )
                 }

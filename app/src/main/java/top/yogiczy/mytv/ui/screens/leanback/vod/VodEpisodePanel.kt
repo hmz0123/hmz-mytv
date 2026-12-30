@@ -39,8 +39,11 @@ import androidx.tv.foundation.lazy.grid.TvLazyVerticalGrid
 import androidx.tv.foundation.lazy.grid.itemsIndexed
 import androidx.tv.foundation.lazy.list.TvLazyRow
 import androidx.tv.foundation.lazy.list.items
+import top.yogiczy.mytv.data.entities.VodEpisode
 import top.yogiczy.mytv.data.entities.VodPlayLine
 import top.yogiczy.mytv.data.entities.VodPlaybackRequest
+import top.yogiczy.mytv.data.repositories.vod.VodLineResolutionMemory
+import top.yogiczy.mytv.data.repositories.vod.VodLineSwitchPlanner
 import top.yogiczy.mytv.ui.rememberLeanbackChildPadding
 import top.yogiczy.mytv.ui.screens.leanback.components.LeanbackActionButton
 import top.yogiczy.mytv.ui.screens.leanback.main.components.formatSpeed
@@ -148,7 +151,7 @@ fun LeanbackVodEpisodePanel(
                 TvLazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     item {
                         LeanbackVodLineChip(
-                            text = request.lineName.ifBlank { "当前线路" },
+                            text = lineChipText(request.lineName.ifBlank { "当前线路" }, request.episodes, request.currentEpisode.name, request.episodeIndex),
                             selected = true,
                             // 选中当前线路时由上层提示「已经是当前线路」，避免按了没反应
                             onSelect = {
@@ -164,7 +167,7 @@ fun LeanbackVodEpisodePanel(
                     }
                     items(candidateLines) { line ->
                         LeanbackVodLineChip(
-                            text = line.name.ifBlank { "线路" },
+                            text = lineChipText(line.name.ifBlank { "线路" }, line.episodes, request.currentEpisode.name, request.episodeIndex),
                             selected = false,
                             onSelect = { onLineSelect(line) },
                         )
@@ -297,6 +300,30 @@ fun LeanbackVodPlaybackFailedPanel(
             )
         }
     }
+}
+
+/**
+ * 线路条目文案：线路名 + 已探测到的分辨率标注
+ *
+ * 分辨率来自宽屏优选探测（m3u8 主列表 RESOLUTION 或试播首帧）写进 [VodLineResolutionMemory] 的内存缓存，
+ * 未探测过的线路不额外标注，避免出现「没测过的线路显示成未知分辨率」这种误导。
+ */
+private fun lineChipText(
+    lineName: String,
+    episodes: List<VodEpisode>,
+    currentEpisodeName: String,
+    currentEpisodeIndex: Int,
+): String {
+    // 按「集名数字优先、下标兜底」对齐到这条线路上与当前集相同的那一集
+    val alignedIndex = VodLineSwitchPlanner.resolveEpisodeIndex(
+        currentEpisodeName,
+        currentEpisodeIndex,
+        episodes,
+    )
+    val url = episodes.getOrNull(alignedIndex)?.url.orEmpty()
+    val label = VodLineResolutionMemory.labelOf(url) ?: return lineName
+    val aspect = if (VodLineResolutionMemory.isNarrowKnown(url)) "4:3" else "宽屏"
+    return "$lineName · $label · $aspect"
 }
 
 /**

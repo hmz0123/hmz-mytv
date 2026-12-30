@@ -1,6 +1,7 @@
 package top.yogiczy.mytv.ui.screens.leanback.main.components
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -25,10 +26,15 @@ import top.yogiczy.mytv.data.entities.VodPlayLine
 import top.yogiczy.mytv.data.entities.VodPlaybackRequest
 import top.yogiczy.mytv.data.repositories.iptv.IptvHealthRepository
 import top.yogiczy.mytv.data.repositories.vod.VodLineSwitchPlanner
+import top.yogiczy.mytv.data.repositories.vod.VodLineResolutionMemory
 import top.yogiczy.mytv.data.repositories.vod.VodLocalRecordRepository
 import top.yogiczy.mytv.data.repositories.vod.VodPanPolicy
+import top.yogiczy.mytv.data.repositories.vod.VodResolutionBadge
+import top.yogiczy.mytv.data.repositories.vod.VodWidescreenPolicy
+import top.yogiczy.mytv.data.repositories.vod.VodWidescreenProbe
 import top.yogiczy.mytv.data.utils.Constants
 import top.yogiczy.mytv.ui.screens.leanback.toast.LeanbackToastState
+import top.yogiczy.mytv.ui.screens.leanback.video.LeanbackPlayerRegistry
 import top.yogiczy.mytv.ui.screens.leanback.video.LeanbackVideoPlayerState
 import top.yogiczy.mytv.ui.screens.leanback.video.rememberLeanbackVideoPlayerState
 import top.yogiczy.mytv.ui.utils.SP
@@ -81,6 +87,11 @@ class LeanbackMainContentState(
         terminalRetryJob = coroutineScope.launch {
             delay(Constants.LIVE_TERMINAL_RETRY_INTERVAL_MS)
             if (!liveTerminalStopped || _isVodPlayback) return@launch
+            // 后台态不自动重播：避免退到后台后仍在换线起播（幽灵声音）
+            if (!LeanbackPlayerRegistry.isForeground) {
+                log.i("终态自检：当前处于后台，跳过自动重试")
+                return@launch
+            }
 
             log.i("终态自检：重新评估线路池并重试一次")
             resetSwitchGuards()
@@ -208,6 +219,18 @@ class LeanbackMainContentState(
     val isVodPlaybackFailed get() = _isVodPlaybackFailed
 
     /**
+     * 「观看历史直达续播」全部线路失败：需要回退详情页重新聚合搜索（由界面层消费后复位）
+     * 历史里只留了上次那一条线路，没有备用线路可换，继续停在失败面板没有意义
+     */
+    private var _vodHistoryFallbackPending by mutableStateOf(false)
+    val vodHistoryFallbackPending get() = _vodHistoryFallbackPending
+
+    /** 消费「历史直达续播失败回退详情页」标记（幂等） */
+    fun consumeVodHistoryFallback() {
+        _vodHistoryFallbackPending = false
+    }
+
+    /**
      * 网盘站点拦截：被拦下的播放请求（非空表示需要展示网盘说明面板）
      *
      * 网盘站（百度/夸克/阿里云盘…）的播放地址是网盘文件引用，必须先在该网盘 App 内登录授权，
@@ -247,11 +270,164 @@ class LeanbackMainContentState(
     /** 进度条自动隐藏任务：最后一次跳转后延迟隐藏，期间再次快进会重置计时 */
     private var vodSeekBarHideJob: Job? = null
 
+    /** 点播是否处于「用户按确认键暂停」态：暂停进度条与分辨率角标据此显示 */
+    private var _isVodPaused by mutableStateOf(false)
+    val isVodPaused get() = _isVodPaused
+
+    /** 暂停进度条快照（标题「已暂停」+ 实时当前时间/总时长）；null 表示隐藏 */
+    private var _vodPauseBar by mutableStateOf<VodSeekBarState?>(null)
+    val vodPauseBar get() = _vodPauseBar
+
+    /**
+     * 暂停时左上角的分辨率角标：按 [LeanbackVideoPlayerState.metadata] 的视频高度归一为
+     * 720P / 1080P / 2K / 4K；恢复播放立即隐藏（与暂停进度条同生命周期）
+     */
+    val vodResolutionBadge: String?
+        get() = if (_isVodPlayback && _isVodPaused) {
+            VodResolutionBadge.of(videoPlayerState.metadata.videoHeight)
+        } else {
+            null
+        }
+
     /** 上一次点播进度落库时间：按 [Constants.VOD_PROGRESS_SAVE_INTERVAL] 节流 */
     private var lastVodProgressSaveAt = 0L
 
     /** 上一次落库的播放位置：暂停时位置不变，避免反复写同一份进度 */
     private var lastSavedVodPositionMs = -1L
+
+    /** ==================== 4:3 窄屏识别与宽屏优选 ==================== */
+
+    /** 宽屏优选探测任务：同一时间只跑一个 */
+    private var widescreenProbeJob: Job? = null
+
+    /** 已探测过的备用线路名（不重复试）；上限即「最多自动切 2 条未试线路」 */
+    private val widescreenTriedLineNames = mutableSetOf<String>()
+
+    /** 本集是否已结束宽屏探测（找到宽屏 / 试完上限 / 无备用线路） */
+    private var widescreenProbeFinished = false
+
+    /** 试播首帧的等待者：切到某条线路后等它的首帧尺寸回调 */
+    private var widescreenFrameWaiter: kotlinx.coroutines.CompletableDeferred<Pair<Int, Int>?>? = null
+
+    /** 本次起播是否还没拿到首帧尺寸（拿到一次即不再重复判定，避免自适应码流中途变分辨率时反复探测） */
+    private var widescreenFirstFramePending = false
+
+    /** 重置宽屏优选状态（起播新片 / 用户主动换线路 / 退出点播时调用） */
+    private fun resetWidescreenProbe() {
+        widescreenProbeJob?.cancel()
+        widescreenProbeJob = null
+        widescreenTriedLineNames.clear()
+        widescreenProbeFinished = false
+        widescreenFirstFramePending = false
+        widescreenFrameWaiter?.cancel()
+        widescreenFrameWaiter = null
+    }
+
+    /**
+     * 首帧尺寸回调：识别 4:3 老画幅并优选 16:9 宽屏线路
+     *
+     * 1. 每次起播只判定首帧（自适应码流中途变分辨率不重复触发）；
+     * 2. 探测到的分辨率写入 [VodLineResolutionMemory]，供选集 / 线路列表标注；
+     * 3. 窄屏时若同集还有未试备用线路，交给 [startWidescreenProbe]：
+     *    优先读 m3u8 主列表 RESOLUTION（不试播），读不到才试播首帧，最多自动切 2 条未试线路；
+     * 4. 全部非宽屏则保留当前线路并明确提示，不无限换线。
+     */
+    private fun handleVodVideoSize(width: Int, height: Int) {
+        if (!_isVodPlayback) return
+        if (width <= 0 || height <= 0) return
+
+        val url = _vodRequest.playUrl
+        if (url.isNotBlank()) VodLineResolutionMemory.remember(url, width, height)
+
+        // 试播中的线路：把首帧尺寸交给等待者，由探测协程决定是否继续换线
+        val waiter = widescreenFrameWaiter
+        if (waiter != null && waiter.isActive) {
+            waiter.complete(width to height)
+            return
+        }
+
+        if (!widescreenFirstFramePending || widescreenProbeFinished) return
+        widescreenFirstFramePending = false
+
+        if (!VodWidescreenPolicy.isNarrow(width, height)) {
+            // 已经是宽屏：探测结束
+            widescreenProbeFinished = true
+            return
+        }
+
+        log.i("首帧为 4:3 老画幅（${width}x$height），尝试寻找 16:9 宽屏线路")
+        startWidescreenProbe()
+    }
+
+    /**
+     * 宽屏优选探测：依次尝试未试过的备用线路，最多 [VodWidescreenPolicy.MAX_WIDESCREEN_PROBE_LINES] 条
+     *
+     * 每条线路先读 m3u8 主列表 RESOLUTION（不打断当前播放、不产生试播噪声），
+     * 读不到才真正切过去试播首帧；找到宽屏即停，全部非宽屏则保留当前线路并提示。
+     */
+    private fun startWidescreenProbe() {
+        if (widescreenProbeJob?.isActive == true) return
+        if (!LeanbackPlayerRegistry.isForeground) {
+            widescreenProbeFinished = true
+            return
+        }
+
+        widescreenProbeJob = coroutineScope.launch {
+            while (widescreenTriedLineNames.size < VodWidescreenPolicy.MAX_WIDESCREEN_PROBE_LINES) {
+                val nextLine = _vodRequest.lines.firstOrNull { line ->
+                    line.name != _vodRequest.lineName &&
+                            line.name !in widescreenTriedLineNames &&
+                            line.episodes.any { VodPanPolicy.isPlayableEpisode(line.pan, it.url) }
+                } ?: break
+
+                widescreenTriedLineNames += nextLine.name
+                val switched = switchVodLineRequest(_vodRequest, nextLine)
+                if (switched.playUrl.isBlank()) continue
+
+                // 1) 优先探测 m3u8 主列表 RESOLUTION：能判定就不必试播
+                val probed = VodWidescreenProbe.probeResolution(switched.playUrl)
+                if (probed != null) {
+                    VodLineResolutionMemory.remember(switched.playUrl, probed.first, probed.second)
+                    if (VodWidescreenPolicy.isWide(probed.first, probed.second)) {
+                        log.i("探测到宽屏线路：${nextLine.name}（${probed.first}x${probed.second}），自动切换")
+                        playVodInternal(switched, fromWidescreenProbe = true)
+                        widescreenProbeFinished = true
+                        return@launch
+                    }
+                    // 探测即知是窄屏：不浪费一次试播，继续看下一条
+                    continue
+                }
+
+                // 2) 读不到 RESOLUTION：切过去试播首帧
+                val waiter = kotlinx.coroutines.CompletableDeferred<Pair<Int, Int>?>()
+                widescreenFrameWaiter = waiter
+                playVodInternal(switched, fromWidescreenProbe = true)
+
+                val size = kotlinx.coroutines.withTimeoutOrNull(
+                    Constants.VOD_WIDESCREEN_FIRST_FRAME_TIMEOUT
+                ) { waiter.await() }
+                widescreenFrameWaiter = null
+
+                if (size == null) {
+                    // 首帧迟迟不出：交给既有故障链路处理，宽屏探测不再纠缠
+                    log.i("宽屏探测：${nextLine.name} 首帧超时，停止探测")
+                    widescreenProbeFinished = true
+                    return@launch
+                }
+
+                if (VodWidescreenPolicy.isWide(size.first, size.second)) {
+                    log.i("试播到宽屏线路：${nextLine.name}（${size.first}x${size.second}）")
+                    widescreenProbeFinished = true
+                    return@launch
+                }
+            }
+
+            // 全部非宽屏：保留当前线路并明确提示
+            widescreenProbeFinished = true
+            LeanbackToastState.I.showToast("已尝试的线路均为 4:3 老画幅，保留当前线路")
+            log.i("宽屏探测结束：未找到 16:9 线路，保留当前线路")
+        }
+    }
 
     init {
         changeCurrentIptv(iptvGroupList.iptvList.getOrElse(SP.iptvLastIptvIdx) {
@@ -345,6 +521,11 @@ class LeanbackMainContentState(
         // 播放进度心跳：点播态按节流落库，用于断点续播
         videoPlayerState.onProgress { positionMs, durationMs ->
             handleVodProgress(positionMs, durationMs)
+        }
+
+        // 首帧尺寸：点播据此识别 4:3 老画幅并优选 16:9 宽屏线路
+        videoPlayerState.onResolution { width, height ->
+            handleVodVideoSize(width, height)
         }
 
         // 音视频双轨门禁：直播与点播都要求画面与声音同时存在，缺画面即重建/换线
@@ -726,6 +907,8 @@ class LeanbackMainContentState(
             _isVodPlaybackFailed = false
             _vodRequest = VodPlaybackRequest()
             pendingVodSeekMs = 0L
+            resetWidescreenProbe()
+            clearVodPausedState()
         }
         // 离开点播/换台时一并关掉网盘说明面板，避免它继续压在新界面上
         _vodPanBlockedRequest = null
@@ -828,6 +1011,18 @@ class LeanbackMainContentState(
      * 复用直播的同一个播放器，但进入点播态：屏蔽直播换台与自动切源，并开启断点续播
      */
     fun playVod(request: VodPlaybackRequest) {
+        playVodInternal(request, fromWidescreenProbe = false)
+    }
+
+    /**
+     * 起播点播（内部）
+     * @param fromWidescreenProbe 是否由「宽屏优选探测」触发：
+     *        true 时不重置探测状态（否则探测自己会把已试线路清空，陷入无限换线）
+     */
+    private fun playVodInternal(
+        request: VodPlaybackRequest,
+        fromWidescreenProbe: Boolean,
+    ) {
         // ===== 网盘线路：线路级判定（有资源优先） =====
         // 站点级 pan 只用来决定「提示哪家网盘」；是否拦下由这条线路最终拿到的地址决定：
         // 直链媒体（.m3u8/.mp4/.flv…）照常播放，即使它来自网盘站点；
@@ -855,6 +1050,7 @@ class LeanbackMainContentState(
         _vodRequest = request
         _isVodPlayback = true
         _isVodPlaybackFailed = false
+        _vodHistoryFallbackPending = false
         lastVodFaultUrl = null
         lastVodFaultAt = 0L
         _isVodPanelVisible = false
@@ -866,10 +1062,19 @@ class LeanbackMainContentState(
         pendingVodSeekMs = request.startPositionMs.coerceAtLeast(0)
         lastVodProgressSaveAt = 0L
         lastSavedVodPositionMs = -1L
+        // 宽屏优选：用户主动起播/换线路时重置探测状态；探测自己触发的切换保留已试记录
+        if (fromWidescreenProbe) {
+            widescreenFirstFramePending = true
+        } else {
+            resetWidescreenProbe()
+            widescreenFirstFramePending = true
+        }
         // 起播新片/换线路时清空数字跳转输入、连续快进与倍速，避免上一次的状态残留
         cancelVodSeekInput()
         stopVodSeekRepeat()
         hideVodSeekBar()
+        // 起播新片/换线路时清掉暂停态：暂停进度条与分辨率角标不能带到下一条线路
+        clearVodPausedState()
         // 起播新片/换线路时倍速回到原速，避免上一次的倍速残留到下一部片
         _vodPlaybackSpeed = 1f
         videoPlayerState.setPlaybackSpeed(1f)
@@ -895,6 +1100,12 @@ class LeanbackMainContentState(
     private fun handleVodLineFault(reason: String) {
         if (!_isVodPlayback) return
 
+        // 后台态不自动换线重播：退到后台后继续起播只会造成幽灵声音，回到前台由用户自行处理
+        if (!LeanbackPlayerRegistry.isForeground) {
+            log.i("点播线路故障（$reason）：当前处于后台，抑制自动重播")
+            return
+        }
+
         val failedUrl = _vodRequest.playUrl
         val now = System.currentTimeMillis()
         if (failedUrl == lastVodFaultUrl && now - lastVodFaultAt < Constants.LIVE_FAULT_DEDUPE_INTERVAL) {
@@ -905,6 +1116,14 @@ class LeanbackMainContentState(
 
         val nextLine = nextVodLine(_vodRequest)
         if (nextLine == null) {
+            // 观看历史直达续播：历史里只有上次那一条线路，全部失败即回退详情页重新聚合搜索
+            if (_vodRequest.fromHistoryDirect) {
+                _vodHistoryFallbackPending = true
+                LeanbackToastState.I.showToast("$reason：原线路已失效，正在返回详情页重新搜索线路")
+                log.w("历史直达续播失败，回退详情页：${_vodRequest.title}")
+                return
+            }
+
             _isVodPlaybackFailed = true
             LeanbackToastState.I.showToast("$reason：全部线路均不可用，可按「确定」换线路或返回详情")
             log.w("点播全部线路播放失败：${_vodRequest.title}")
@@ -924,8 +1143,22 @@ class LeanbackMainContentState(
     fun retryVodNextLine() {
         if (!_isVodPlayback) return
 
+        // 后台态不换线重播（与自动换线同一约束），避免后台继续出声
+        if (!LeanbackPlayerRegistry.isForeground) {
+            log.i("手动换线路：当前处于后台，抑制重播")
+            return
+        }
+
         val nextLine = nextVodLine(_vodRequest)
         if (nextLine == null) {
+            // 观看历史直达续播：历史里只有上次那一条线路，全部失败即回退详情页重新聚合搜索
+            if (_vodRequest.fromHistoryDirect) {
+                _vodHistoryFallbackPending = true
+                LeanbackToastState.I.showToast("原线路已失效，正在返回详情页重新搜索线路")
+                log.w("历史直达续播手动换线失败，回退详情页：${_vodRequest.title}")
+                return
+            }
+
             LeanbackToastState.I.showToast("没有其它可用线路，请返回详情换片源")
             return
         }
@@ -1094,8 +1327,13 @@ class LeanbackMainContentState(
             .let { if (duration > 0) it.coerceAtMost(duration) else it }
 
         videoPlayerState.seekTo(target)
-        // 无论单次还是长按连续快进都刷新进度条，让跳转过程实时可见
-        showVodSeekBar(target, duration, deltaMs)
+        // 暂停态：实时刷新暂停进度条（不弹快进条，避免两个浮层叠在一起）
+        if (_isVodPaused) {
+            refreshVodPauseBar()
+        } else {
+            // 无论单次还是长按连续快进都刷新进度条，让跳转过程实时可见
+            showVodSeekBar(target, duration, deltaMs)
+        }
         if (!silent) {
             LeanbackToastState.I.showToast(
                 "${if (deltaMs > 0) "快进" else "快退"} ${kotlin.math.abs(deltaMs) / 1000} 秒" +
@@ -1203,6 +1441,8 @@ class LeanbackMainContentState(
         val clamped = if (duration > 0) targetMs.coerceAtMost(duration) else targetMs
 
         videoPlayerState.seekTo(clamped)
+        // 暂停态：数字跳转后同步刷新暂停进度条
+        if (_isVodPaused) refreshVodPauseBar()
         LeanbackToastState.I.showToast("跳转到 ${formatDuration(clamped)}")
     }
 
@@ -1216,7 +1456,36 @@ class LeanbackMainContentState(
     /** 播放/暂停切换（点播态确认键） */
     fun toggleVodPlayback() {
         videoPlayerState.togglePlay()
-        LeanbackToastState.I.showToast(if (videoPlayerState.isPlaying) "继续播放" else "已暂停")
+        val playing = videoPlayerState.isPlaying
+        if (playing) {
+            // 恢复播放立即隐藏暂停进度条与分辨率角标
+            _isVodPaused = false
+            _vodPauseBar = null
+        } else {
+            _isVodPaused = true
+            refreshVodPauseBar()
+        }
+        LeanbackToastState.I.showToast(if (playing) "继续播放" else "已暂停")
+    }
+
+    /**
+     * 刷新暂停进度条快照（当前时间 / 总时长）
+     * 暂停期间位置不再推进，但拖动（左右键 seek）与时长变化都要实时反映出来
+     */
+    private fun refreshVodPauseBar() {
+        if (!_isVodPlayback || !_isVodPaused) return
+        _vodPauseBar = VodSeekBarState(
+            positionMs = videoPlayerState.currentPosition(),
+            durationMs = videoPlayerState.duration(),
+            forward = true,
+            title = "已暂停",
+        )
+    }
+
+    /** 清除暂停态（起播新片 / 换线路 / 退出点播时调用，避免暂停浮层残留） */
+    private fun clearVodPausedState() {
+        _isVodPaused = false
+        _vodPauseBar = null
     }
 
     /**
@@ -1263,9 +1532,11 @@ class LeanbackMainContentState(
         _isVodPlaybackFailed = false
         _vodRequest = VodPlaybackRequest()
         pendingVodSeekMs = 0L
+        resetWidescreenProbe()
         cancelVodSeekInput()
         stopVodSeekRepeat()
         hideVodSeekBar()
+        clearVodPausedState()
         // 退出点播后倍速回到原速，避免 2.0x 等高倍速残留到直播画面
         _vodPlaybackSpeed = 1f
         videoPlayerState.setPlaybackSpeed(1f)
@@ -1316,6 +1587,9 @@ class LeanbackMainContentState(
         if (!_isVodPlayback) return
         if (positionMs <= 0) return
 
+        // 暂停态：位置不再推进，但总时长可能稍后才就绪，心跳里同步刷新暂停进度条
+        if (_isVodPaused) refreshVodPauseBar()
+
         saveVodProgress(force = false, positionMs = positionMs, durationMs = durationMs)
     }
 
@@ -1351,6 +1625,10 @@ class LeanbackMainContentState(
                 positionMs = positionMs,
                 durationMs = durationMs,
                 updatedAt = now,
+                // 记录线路名 / 直链 / 集下标：观看历史据此「直达续播」，不必再回详情页等聚合搜索
+                lineName = request.lineName,
+                playUrl = request.playUrl,
+                episodeIndex = request.episodeIndex,
             )
         )
     }
@@ -1361,6 +1639,8 @@ data class VodSeekBarState(
     val positionMs: Long,
     val durationMs: Long,
     val forward: Boolean,
+    /** 标题文案：默认按方向显示「快进/快退」，暂停时显示「已暂停」 */
+    val title: String? = null,
 )
 
 /** 毫秒 → 「时:分:秒」/「分:秒」，仅用于播放提示 */
@@ -1395,6 +1675,17 @@ fun rememberLeanbackMainContentState(
     // 直播源在进入直播页后才异步加载完成，列表变化时同步到状态中并自动起播
     LaunchedEffect(iptvGroupList) {
         state.updateIptvGroupList(iptvGroupList)
+    }
+
+    // 注册到进程级播放器注册表：退到后台（onStop）时强制落库点播进度，
+    // 配合 Activity 侧的暂停 / 停看门狗 / 释放，彻底杜绝幽灵声音
+    DisposableEffect(state) {
+        LeanbackPlayerRegistry.registerState(videoPlayerState) {
+            state.saveVodProgress(force = true)
+        }
+        onDispose {
+            LeanbackPlayerRegistry.unregisterState(videoPlayerState)
+        }
     }
 }
 

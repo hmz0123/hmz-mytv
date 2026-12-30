@@ -38,23 +38,62 @@ class LeanbackVideoPlayerState(
     var isPlaying by mutableStateOf(true)
 
     /**
+     * 本次暂停是否由「退到后台」自动触发
+     * ON_RESUME 只恢复这类暂停，绝不覆盖用户手动按确认键造成的暂停
+     */
+    private var pausedByBackground = false
+
+    /**
      * 起播指定地址
      * @param live true=直播（收紧缓冲档位），false=点播（沿用 Media3 默认缓冲）
      */
     fun prepare(url: String, live: Boolean = true) {
         error = null
         isPlaying = true
+        pausedByBackground = false
         instance.prepare(url, live)
     }
 
     fun play() {
         instance.play()
         isPlaying = true
+        pausedByBackground = false
     }
 
     fun pause() {
         instance.pause()
         isPlaying = false
+        // 用户/上层主动暂停：回到前台时不得自动恢复
+        pausedByBackground = false
+    }
+
+    /**
+     * 退到后台立即暂停（onPause）
+     * 标记为「后台自动暂停」，回到前台时可自动恢复；不会覆盖用户手动暂停的状态
+     */
+    fun pauseForBackground() {
+        if (!isPlaying) return
+        instance.pause()
+        isPlaying = false
+        pausedByBackground = true
+    }
+
+    /** 回到前台：仅恢复由后台自动暂停的播放，用户手动暂停保持暂停 */
+    fun resumeIfPausedByBackground() {
+        if (!pausedByBackground) return
+        pausedByBackground = false
+        instance.play()
+        isPlaying = true
+    }
+
+    /** 退到后台：停止看门狗与位置心跳（后台不做卡顿/双轨判定） */
+    fun stopBackgroundWork() {
+        instance.stopBackgroundWork()
+    }
+
+    /** 回到前台：恢复位置心跳（进度落库与卡顿判定依赖它） */
+    fun resumeBackgroundWork() {
+        instance.resumeBackgroundWork()
     }
 
     /**
@@ -91,6 +130,7 @@ class LeanbackVideoPlayerState(
     fun rebuild(url: String, live: Boolean = true) {
         error = null
         isPlaying = true
+        pausedByBackground = false
         instance.rebuild(url, live)
     }
 
@@ -106,6 +146,14 @@ class LeanbackVideoPlayerState(
 
     /** 「播放结束」回调：直播用于识别「流意外结束」，点播由上层忽略 */
     private val onEndedListeners = mutableListOf<() -> Unit>()
+
+    /** 视频尺寸回调（首帧 onVideoSizeChanged）：点播据此识别 4:3 老画幅并优选宽屏线路 */
+    private val onResolutionListeners = mutableListOf<(width: Int, height: Int) -> Unit>()
+
+    /** 视频尺寸回调（宽, 高）：首帧出画时触发，用于画幅判定 */
+    fun onResolution(listener: (width: Int, height: Int) -> Unit) {
+        onResolutionListeners.add(listener)
+    }
 
     fun onReady(listener: () -> Unit) {
         onReadyListeners.add(listener)
@@ -153,6 +201,9 @@ class LeanbackVideoPlayerState(
             } else {
                 aspectRatio = defaultAspectRatio
             }
+
+            // 上层（点播）据此识别 4:3 老画幅并优选宽屏线路
+            onResolutionListeners.forEach { it.invoke(width, height) }
         }
         instance.onError { ex ->
             error = if (ex != null) "${ex.errorCodeName}(${ex.errorCode})"
@@ -186,6 +237,8 @@ class LeanbackVideoPlayerState(
         onNoAudioFrameListeners.clear()
         onDecoderUnsupportedListeners.clear()
         onEndedListeners.clear()
+        onResolutionListeners.clear()
+        LeanbackPlayerRegistry.unregisterState(this)
         instance.release()
     }
 }
@@ -214,10 +267,29 @@ fun rememberLeanbackVideoPlayerState(
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                state.play()
-            } else if (event == Lifecycle.Event.ON_STOP) {
-                state.pause()
+            when (event) {
+                // 回到前台：只恢复「由后台自动暂停」的播放，用户手动暂停保持暂停；
+                // 同时恢复被 onStop 停掉的位置心跳（否则进度不再落库、卡顿不再判定）
+                Lifecycle.Event.ON_RESUME -> {
+                    LeanbackPlayerRegistry.onForeground()
+                    state.resumeIfPausedByBackground()
+                    state.resumeBackgroundWork()
+                }
+
+                // TV 待机 / 退到桌面往往只触发 ON_PAUSE：必须立即暂停，否则后台继续出声
+                Lifecycle.Event.ON_PAUSE -> {
+                    LeanbackPlayerRegistry.onBackground()
+                    state.pauseForBackground()
+                }
+
+                // onStop：停掉看门狗与心跳，后台不再做卡顿/双轨判定（进度落库由 Activity 侧收尾）
+                Lifecycle.Event.ON_STOP -> {
+                    LeanbackPlayerRegistry.onBackground()
+                    state.pauseForBackground()
+                    state.stopBackgroundWork()
+                }
+
+                else -> Unit
             }
         }
 

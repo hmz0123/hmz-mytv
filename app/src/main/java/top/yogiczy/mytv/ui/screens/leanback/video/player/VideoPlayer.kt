@@ -38,6 +38,27 @@ abstract class LeanbackVideoPlayer(
     }
 
     /**
+     * 退到后台时停掉本播放器的计时任务（加载超时 / 首帧超时 / 卡顿判定）
+     *
+     * 后台既不该继续出声，也不该继续做卡顿判定（否则会在后台反复触发换线并重新起播）。
+     * 回到前台后由上层重新起播或恢复播放时再重新计时。
+     */
+    open fun stopBackgroundWork() {
+        loadTimeoutJob?.cancel()
+        loadTimeoutJob = null
+        firstFrameTimeoutJob?.cancel()
+        firstFrameTimeoutJob = null
+        cutoffTimeoutJob?.cancel()
+        cutoffTimeoutJob = null
+    }
+
+    /**
+     * 回到前台时恢复被 [stopBackgroundWork] 停掉的心跳
+     * 默认空实现：只有需要后台/前台切换的播放器才覆盖
+     */
+    open fun resumeBackgroundWork() = Unit
+
+    /**
      * 起播指定地址
      *
      * @param live true=直播（使用收紧的直播缓冲档位：首帧更快、缓冲上限更小），

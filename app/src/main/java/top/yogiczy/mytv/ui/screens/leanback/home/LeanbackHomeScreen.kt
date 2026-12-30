@@ -53,6 +53,7 @@ import androidx.tv.foundation.lazy.list.itemsIndexed
 import top.yogiczy.mytv.data.entities.VodPlaybackRequest
 import top.yogiczy.mytv.data.entities.VodPosterItem
 import top.yogiczy.mytv.data.repositories.douban.DoubanChartCategory
+import top.yogiczy.mytv.data.repositories.vod.VodHistoryResumePlanner
 import top.yogiczy.mytv.data.repositories.vod.VodLocalRecordRepository
 import top.yogiczy.mytv.ui.rememberLeanbackChildPadding
 import top.yogiczy.mytv.ui.screens.leanback.home.components.LeanbackPosterWall
@@ -334,7 +335,22 @@ fun LeanbackHomeScreen(
                                 title = "观看历史",
                                 items = historyList,
                                 emptyText = "暂无观看历史，打开任意影片详情页后会自动记录",
-                                onItemSelect = { item -> setDetailItem(item) },
+                                onItemSelect = { item ->
+                                    // 直达续播：先把详情页设为回退落点（原线路失效时回到这里重新聚合搜索），
+                                    // 再在 IO 线程读进度；有有效直链就直接起播，不再陪等详情页的聚合搜索
+                                    setDetailItem(item)
+                                    ioScope.launch(Dispatchers.IO) {
+                                        val progress = runCatching {
+                                            VodLocalRecordRepository.getLatestProgress(item.uniqueKey)
+                                        }.getOrNull()
+                                        val request = VodHistoryResumePlanner.buildRequest(item, progress)
+                                        if (request != null) {
+                                            withContext(Dispatchers.Main) {
+                                                onPlayVod(request.copy(fromHistoryDirect = true))
+                                            }
+                                        }
+                                    }
+                                },
                                 onUpToToolbar = { requestToolbarFocus() },
                                 onClear = {
                                     ioScope.launch(Dispatchers.IO) {

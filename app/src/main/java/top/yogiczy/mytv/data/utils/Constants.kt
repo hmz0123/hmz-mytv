@@ -319,6 +319,12 @@ object Constants {
     const val VOD_SPEED_TEST_LINE_TIMEOUT = 1000L * 7
 
     /**
+     * 点播宽屏优选：切到备用线路后等待首帧尺寸的超时（毫秒）
+     * 与 8 秒「音视频双轨」看门狗对齐：超过该时间仍拿不到首帧就不再纠缠，交给既有故障链路处理
+     */
+    const val VOD_WIDESCREEN_FIRST_FRAME_TIMEOUT = 8000L
+
+    /**
      * 豆瓣公开榜单接口前缀（移动端公开集合接口，参数依次为：集合 id、条数）
      * 首页海报墙唯一数据来源，屏蔽采集站原始杂乱分类
      */

@@ -182,7 +182,7 @@ fun LeanbackVodDetailScreen(
         // 流式 collect 每个累计快照：首个非空快照到达即结束加载态、解锁选集，后续线路增量追加
         var firstArrived = false
         try {
-            vodRepository.getVodPlayLinesFlow(item.name).collect { partial ->
+            vodRepository.getVodPlayLinesFlow(item.name, item.contentType).collect { partial ->
                 if (partial.isNotEmpty()) {
                     if (!firstArrived) {
                         firstArrived = true
@@ -504,7 +504,9 @@ fun LeanbackVodDetailScreen(
                         )
                     }
                     LeanbackActionButton(
-                        text = "搜索可播放线路",
+                        // 兼作「查看全部同名结果」入口：详情页只展示聚合后的前几条线路，
+                        // 同名电视剧 / 其它片源需要从这里进搜索页看全
+                        text = "搜索可播放线路 · 查看全部同名结果",
                         onSelect = onSearchLines,
                         diagTag = KEY_DIAG_ACTION_BUTTON,
                     )

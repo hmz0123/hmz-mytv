@@ -33,6 +33,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import top.yogiczy.mytv.TlsTrustOverride
 import top.yogiczy.mytv.data.utils.Constants
+import top.yogiczy.mytv.ui.screens.leanback.video.LeanbackPlayerRegistry
 import top.yogiczy.mytv.ui.utils.SP
 import androidx.media3.common.PlaybackException as Media3PlaybackException
 
@@ -41,6 +42,12 @@ class LeanbackMedia3VideoPlayer(
     private val context: Context,
     private val coroutineScope: CoroutineScope,
 ) : LeanbackVideoPlayer(coroutineScope) {
+    // 声明顺序即执行顺序：必须先于下面的 videoPlayer 初始化执行，
+    // 保证「新建播放器实例前强制 release 旧实例」，杜绝旧实例在后台继续出声（幽灵声音）
+    init {
+        LeanbackPlayerRegistry.registerPlayer(this)
+    }
+
     /**
      * 播放器实例
      * 注意：这里必须是可变的——「有声无画」兜底需要整个重建实例（renderer、Surface 绑定、
@@ -101,6 +108,9 @@ class LeanbackMedia3VideoPlayer(
 
     /** 本次起播是否已上报「4K 落到软解、放弃本线路」，同一故障只上报一次 */
     private var decoderFallbackRejected = false
+
+    /** 是否已释放：release 可能被 onDispose / onDestroy / 注册表重复触发，必须幂等 */
+    private var released = false
 
     private fun newPlayer(preferSoftwareDecode: Boolean = false, live: Boolean = true) = ExoPlayer.Builder(
         context,
@@ -574,13 +584,58 @@ class LeanbackMedia3VideoPlayer(
     }
 
     override fun release() {
+        // 幂等：Compose onDispose、Activity onDestroy 与进程级注册表都可能触发释放，重复释放必须安全
+        if (released) return
+        released = true
+
+        // 位置心跳必须一并取消：否则 release 之后协程仍在每秒读已释放的 player，既是幽灵声音的隐患也可能崩溃
+        updatePositionJob?.cancel()
+        updatePositionJob = null
         noVideoFrameWatchdogJob?.cancel()
         noVideoFrameWatchdogJob = null
-        videoPlayer.removeListener(playerListener)
-        videoPlayer.removeAnalyticsListener(metadataListener)
-        videoPlayer.removeAnalyticsListener(eventLogger)
-        videoPlayer.release()
+        runCatching { videoPlayer.removeListener(playerListener) }
+        runCatching { videoPlayer.removeAnalyticsListener(metadataListener) }
+        runCatching { videoPlayer.removeAnalyticsListener(eventLogger) }
+        runCatching { videoPlayer.release() }
+        LeanbackPlayerRegistry.unregisterPlayer(this)
         super.release()
+    }
+
+    /**
+     * 退到后台：停掉「音视频双轨」看门狗与位置心跳
+     * 后台不做卡顿/双轨判定，避免在后台反复触发换线与重新起播（幽灵声音的根源之一）
+     */
+    override fun stopBackgroundWork() {
+        updatePositionJob?.cancel()
+        updatePositionJob = null
+        noVideoFrameWatchdogJob?.cancel()
+        noVideoFrameWatchdogJob = null
+        super.stopBackgroundWork()
+    }
+
+    /**
+     * 回到前台：恢复位置心跳（进度落库与卡顿判定依赖它）
+     *
+     * 只恢复心跳、不重启「音视频双轨」看门狗：看门狗以「起播后是否出过视频帧」为判据，
+     * 中途重启会把已出过帧的播放误判成「有声无画」；它在下一次起播（prepare）时自然会重新计时。
+     */
+    override fun resumeBackgroundWork() {
+        if (released) return
+        if (videoPlayer.playbackState != Player.STATE_READY) return
+        if (updatePositionJob?.isActive == true) return
+
+        updatePositionJob = coroutineScope.launch {
+            triggerCurrentPosition(-1)
+            while (true) {
+                val position = videoPlayer.currentPosition
+                triggerCurrentPosition(position)
+                triggerProgress(
+                    positionMs = position,
+                    durationMs = videoPlayer.duration.coerceAtLeast(0),
+                )
+                delay(1000)
+            }
+        }
     }
 
     /**

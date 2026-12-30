@@ -22,6 +22,15 @@ data class VodPosterItem(
 
     /** 简介 */
     val description: String = "",
+
+    /**
+     * 内容类型（"电影" / "剧集"），可空：旧 JSON 没有该字段时按「未知」处理
+     *
+     * 破例增加：详情页要靠它区分「目标是一部电影」还是「剧集」，
+     * 电影目标下把「集数 ≤2 的正片线路」排前、多集同名电视剧降权（不删除），
+     * 避免搜一部电影却被同名电视剧线路霸屏。首页由豆瓣榜单分类（`DoubanChartCategory`）透传。
+     */
+    val contentType: String? = null,
 ) {
     /**
      * 归并/去重/收藏判重唯一 Key：清洗后片名 + 年份

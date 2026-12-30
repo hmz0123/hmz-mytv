@@ -26,11 +26,16 @@ import java.util.concurrent.TimeUnit
  * collectionId 为豆瓣移动端公开集合接口的集合标识，实测均可用：
  * https://m.douban.com/rexxar/api/v2/subject_collection/{collectionId}/items
  */
-enum class DoubanChartCategory(val title: String, val collectionId: String) {
-    MOVIE_SHOWING("影院热映", "movie_showing"),
-    TV_HOT("热门剧集", "tv_hot"),
-    MOVIE_TOP250("豆瓣Top250", "movie_top250"),
-    MOVIE_SOON("即将上映", "movie_soon"),
+enum class DoubanChartCategory(
+    val title: String,
+    val collectionId: String,
+    /** 内容类型（"电影" / "剧集"）：透传给 [VodPosterItem.contentType]，详情页据此做电影优先排序 */
+    val contentType: String,
+) {
+    MOVIE_SHOWING("影院热映", "movie_showing", "电影"),
+    TV_HOT("热门剧集", "tv_hot", "剧集"),
+    MOVIE_TOP250("豆瓣Top250", "movie_top250", "电影"),
+    MOVIE_SOON("即将上映", "movie_soon", "电影"),
 }
 
 /**
@@ -67,7 +72,7 @@ class DoubanRepository {
                 cacheFile(category).takeIf { it.exists() }?.readText()
             }.getOrNull()
 
-            text?.let { parseChartList(it) }?.takeIf { it.isNotEmpty() }
+            text?.let { parseChartList(it, category) }?.takeIf { it.isNotEmpty() }
         }
 
     /**
@@ -109,7 +114,7 @@ class DoubanRepository {
             return@withContext null
         }
 
-        val itemList = parseChartList(text)
+        val itemList = parseChartList(text, category)
         if (itemList.isEmpty()) {
             log.w("豆瓣榜单解析为空：${category.title}")
             return@withContext null
@@ -122,9 +127,13 @@ class DoubanRepository {
 
     /**
      * 解析榜单 JSON：只提取「片名、年份、海报、简介」四个标准字段
+     * （外加由榜单分类透传的 contentType，用于详情页电影优先排序）
      * 任何字段缺失或类型变化都按空值处理，单条异常跳过，绝不抛出
      */
-    private fun parseChartList(text: String): List<VodPosterItem> = runCatching {
+    private fun parseChartList(
+        text: String,
+        category: DoubanChartCategory,
+    ): List<VodPosterItem> = runCatching {
         val root = json.parseToJsonElement(text).jsonObject
         val itemArray = root["subject_collection_items"]?.jsonArray ?: return@runCatching emptyList()
 
@@ -146,6 +155,8 @@ class DoubanRepository {
                         .ifBlank { obj.stringOrEmpty("comment") }
                         .ifBlank { obj.stringOrEmpty("info") }
                         .trim(),
+                    // 内容类型由榜单分类决定：电影榜给「电影」，剧集榜给「剧集」
+                    contentType = category.contentType,
                 )
             }.getOrNull()
         }.distinctBy { it.uniqueKey }

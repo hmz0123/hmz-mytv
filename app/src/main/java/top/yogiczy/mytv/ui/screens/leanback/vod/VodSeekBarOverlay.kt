@@ -2,6 +2,7 @@ package top.yogiczy.mytv.ui.screens.leanback.vod
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -55,7 +56,8 @@ fun LeanbackVodSeekBarOverlay(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = if (state.forward) "▶▶ 快进" else "◀◀ 快退",
+                // 暂停时传 title=「已暂停」；快进/快退沿用方向文案
+                text = state.title ?: if (state.forward) "▶▶ 快进" else "◀◀ 快退",
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurface,
             )
@@ -73,6 +75,36 @@ fun LeanbackVodSeekBarOverlay(
                 .clip(RoundedCornerShape(4.dp)),
             color = MaterialTheme.colorScheme.primary,
             trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f),
+        )
+    }
+}
+
+/**
+ * 点播暂停时的分辨率角标（左上角）
+ *
+ * 文案由 [VodResolutionBadge] 按视频高度归一为 720P / 1080P / 2K / 4K；
+ * 纯展示组件，不获取焦点，不影响遥控器焦点链。高度未知时不渲染。
+ */
+@Composable
+fun LeanbackVodResolutionBadge(
+    badge: String?,
+    modifier: Modifier = Modifier,
+) {
+    if (badge.isNullOrBlank()) return
+
+    Box(
+        modifier = modifier
+            .background(
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+                shape = RoundedCornerShape(8.dp),
+            )
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = badge,
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurface,
         )
     }
 }

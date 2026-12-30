@@ -472,9 +472,12 @@ class VodRepository {
      * 一次性版：复用流式实现 [getVodPlayLinesFlow]，取最后一次累计快照。
      * 详情页已改走流式（先到先播），本方法保留给需要一次性完整结果的调用方。
      */
-    suspend fun getVodPlayLines(keyword: String): List<VodPlayLine> =
+    suspend fun getVodPlayLines(
+        keyword: String,
+        contentType: String? = null,
+    ): List<VodPlayLine> =
         runCatching {
-            getVodPlayLinesFlow(keyword).lastOrNull().orEmpty()
+            getVodPlayLinesFlow(keyword, contentType).lastOrNull().orEmpty()
         }.getOrElse { ex ->
             if (ex is CancellationException) throw ex
             log.e("分集解析失败", ex)
@@ -491,19 +494,25 @@ class VodRepository {
      *
      * 单条线路失败/超时静默跳过，不影响已 emit 的线路；调用方取消（离开详情页）时 channelFlow 自动终止。
      */
-    fun getVodPlayLinesFlow(keyword: String): Flow<List<VodPlayLine>> = channelFlow {
+    fun getVodPlayLinesFlow(
+        keyword: String,
+        contentType: String? = null,
+    ): Flow<List<VodPlayLine>> = channelFlow {
         // 缓存读写、聚合搜索与详情解析全部切到 IO，详情页可在 Main 协程安全 collect
         withContext(Dispatchers.IO) {
         val searchKeyword = keyword.trim()
         if (searchKeyword.isBlank()) return@withContext
 
+        // 缓存键带上内容类型：电影与剧集的排序结果不同，不能互相复用
+        val cacheKey = "${searchKeyword}|${contentType.orEmpty()}"
+
         // 缓存命中：一次性发完整结果（无需流式，本身就是即时返回）
-        playLineCache[searchKeyword]?.let { entry ->
+        playLineCache[cacheKey]?.let { entry ->
             if (System.currentTimeMillis() - entry.timestamp <= VOD_PLAY_LINE_CACHE_TTL_MS) {
                 send(entry.lines)
                 return@withContext
             }
-            playLineCache.remove(searchKeyword)
+            playLineCache.remove(cacheKey)
         }
 
         // 1. 先聚合搜索定位影片（复用一次性搜索，这一步是定位目标影片的必经之路）
@@ -549,7 +558,8 @@ class VodRepository {
                     }
 
                 // 每完成一条线路，就把当前累计结果发出去，让详情页「先到先播」
-                send(result.toList())
+                // 电影目标下按「正片线路优先」重排：同名电视剧降权但不删除（见 VodMovieLinePriority）
+                send(VodMovieLinePriority.sort(result.toList(), contentType))
             }
         }
 
@@ -557,8 +567,8 @@ class VodRepository {
         // 命中结果写回进程内缓存（与一次性方法共用同一缓存，后续直接复用）
         if (result.isNotEmpty()) {
             if (playLineCache.size >= VOD_PLAY_LINE_CACHE_SIZE) playLineCache.clear()
-            playLineCache[searchKeyword] =
-                PlayLineCacheEntry(result, System.currentTimeMillis())
+            playLineCache[cacheKey] =
+                PlayLineCacheEntry(VodMovieLinePriority.sort(result.toList(), contentType), System.currentTimeMillis())
         }
         }
     }
