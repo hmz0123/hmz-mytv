@@ -5,41 +5,123 @@ import top.yogiczy.mytv.data.entities.VodItem
 
 /**
  * 聚合搜索归并算法
- * 多个点播源返回的同一部影片会被归并成一张卡片，卡片下聚合所有可用线路。
- * 归并唯一键 = 清洗后片名 + 年份，清洗规则见 [cleanName]。
+ *
+ * 分级清洗：只剥离画质/语言/字幕/片源与「第X集/第X期」分集噪声，
+ * 「第X季 / Season N / S2 / 前传 / 番外 / 特别篇 / 电影版」属于作品身份，必须进入 [buildKey]；
+ * 两阶段归并：明确年份直接成组，空年份暂挂并回填到同身份的明确年份组，
+ * 年份冲突或电影/多集剧形态冲突时禁止合并，回填不更换卡片稳定 key。
  */
 object VodMerger {
-    /** 括号内容：如「（国语版）」「[HD]」「【高清】」，属于副标题噪声 */
+    /** 括号内容：只有内部全是噪声时才删除（含身份词的括号必须保留） */
     private val bracketRegex = Regex("[（(\\[【][^）)\\]】]*[）)\\]】]")
 
-    /** 片名末尾的常见后缀噪声（可叠加，循环剥离） */
+    /** 画质/语言/字幕/片源噪声词 */
+    private const val QUALITY_NOISE =
+        "国语版|粤语版|英语版|国语|粤语|中字版|中文字幕|未删减版|无删减版|完整版|正片|" +
+                "高清版|超清|高清|蓝光|4K|1080P|720P|HD|TC|TS|DVD"
+
+    /** 第X集/第X期属于分集噪声；第X季是身份，不在此列 */
+    private const val EPISODE_NOISE = "第[0-9一二三四五六七八九十百]+[集期]"
+
+    /** 片名末尾可叠加剥离的噪声后缀 */
     private val noiseSuffixRegex = Regex(
-        "(第[0-9一二三四五六七八九十百]+[季部期集]|国语版|粤语版|英语版|国语|粤语|中字版|中文字幕|" +
-                "未删减版|无删减版|完整版|电影版|正片|高清版|超清|高清|蓝光|4K|1080P|1080p|720P|720p|HD|TC|TS|DVD)$",
-        RegexOption.IGNORE_CASE
+        "(?:$QUALITY_NOISE|$EPISODE_NOISE)$",
+        RegexOption.IGNORE_CASE,
     )
 
-    /** 空白、标点与符号：归并比对时全部剔除，避免「名侦探柯南」与「名侦探柯南！？」被拆成两张卡片 */
+    /** 括号内是纯噪声（可含空白与标点）才允许整体删除 */
+    private val pureNoiseBracketRegex = Regex(
+        "^(?:$QUALITY_NOISE|$EPISODE_NOISE|[\\s\\p{P}\\p{S}])+$",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /** 空白、标点与符号：归并比对时全部剔除 */
     private val punctuationRegex = Regex("[\\s\\p{P}\\p{S}]+")
 
     /** 年份提取：源接口返回的年份字段常混入「2023-01-01」「2023年」等写法 */
     private val yearRegex = Regex("\\d{4}")
 
+    /** 季数身份归一：第2季 / 第二季 / Season 2 / S2 统一成「季2」，避免同季拆卡 */
+    private val digitSeasonRegex = Regex("第(\\d+)季")
+    private val chineseSeasonRegex = Regex("第([一二三四五六七八九十百]+)季")
+    private val englishSeasonRegex = Regex("season(\\d+)", RegexOption.IGNORE_CASE)
+    private val shortSeasonRegex = Regex("s(\\d+)$", RegexOption.IGNORE_CASE)
+
+    /** 多集剧信号：remarks 里出现集数/连载信息 */
+    private val seriesSignalRegex = Regex("更新至|全\\d+集|共\\d+集|第\\d+集|连载|电视剧|剧集", RegexOption.IGNORE_CASE)
+
+    /** 电影信号：remarks 里出现单集/电影介质信息 */
+    private val movieSignalRegex = Regex("正片|电影版|剧场版|蓝光|BD|完整版", RegexOption.IGNORE_CASE)
+
+    /** 海报低清/占位特征：只用于质量分，不发网络请求 */
+    private val lowQualityPosterRegex =
+        Regex("placeholder|noimage|defaultpic|default|blank|small|thumb|\\d{2,3}x\\d{2,4}", RegexOption.IGNORE_CASE)
+
+    /** 解说/速看短视频特征词（精确词，不含「解说员」这类正常词汇） */
+    private const val EXPLANATION_TOKENS =
+        "(?:电影|剧情|影视)?解说(?:版)?|速看(?:版)?|几分钟看完|一口气看完"
+
+    /** 片名末尾的解说后缀（允许尾部标点/空白） */
+    private val explanationSuffixRegex = Regex("(?:$EXPLANATION_TOKENS)[\\s\\p{P}\\p{S}]*$")
+
+    /**
+     * 片名开头的解说前缀：
+     * 「一口气看完XXX / 几分钟看完XXX」是长特征词可直接命中；
+     「速看 :」「解说 :」这类短词必须跟分隔符，避免误伤「速看星球」「解说员」等正片
+     */
+    private val explanationPrefixRegex = Regex(
+        "^(?:一口气看完|几分钟看完)|^(?:(?:电影|剧情|影视)?解说|速看(?:版)?)[：:《》\\s\\-]+"
+    )
+
+    /** 括号内精确的解说特征词，如「(电影解说)」 */
+    private val explanationTokenRegex = Regex("^(?:$EXPLANATION_TOKENS)$")
+
+    /** 关键词本身带解说意图时不启用过滤 */
+    private val explanationIntentRegex = Regex("解说|速看|几分钟看完|一口气看完")
+
     /**
      * 清洗片名（仅用于归并比对，不改变界面展示的原始片名）
-     * 顺序：去括号内容 → 循环剥离「第X季/国语版/高清」等后缀 → 去掉空白与标点 → 转小写
+     * 顺序：删除纯噪声括号 → 循环剥离画质/语言/集数后缀 → 去标点空白 → 季数身份归一 → 小写
      */
     fun cleanName(name: String): String {
-        var result = name.trim().replace(bracketRegex, "")
+        var result = bracketRegex.replace(name.trim()) { match ->
+            val inner = match.value.substring(1, match.value.length - 1).trim()
+            // 含「番外」「前传」「特别篇」等身份词的括号原样保留
+            if (inner.isEmpty() || pureNoiseBracketRegex.matchEntire(inner) != null) "" else match.value
+        }
 
-        // 后缀可能叠加（如「名侦探柯南 国语版 第1季」），反复剥离直到不再变化
+        // 后缀可能叠加（如「名侦探柯南 国语版 第1集」），反复剥离直到不再变化
         while (true) {
             val removed = result.replace(noiseSuffixRegex, "").trim()
             if (removed == result || removed.isEmpty()) break
             result = removed
         }
 
-        return result.replace(punctuationRegex, "").lowercase()
+        return normalizeSeason(result.replace(punctuationRegex, "").lowercase())
+    }
+
+    /** 把第X季 / Season N / S2 归一成「季N」，作为身份标识留在清洗结果里 */
+    private fun normalizeSeason(text: String): String {
+        var result = digitSeasonRegex.replace(text) { "季${it.groupValues[1]}" }
+        result = chineseSeasonRegex.replace(result) { "季${chineseNumber(it.groupValues[1])}" }
+        result = englishSeasonRegex.replace(result) { "季${it.groupValues[1]}" }
+        return shortSeasonRegex.replace(result) { "季${it.groupValues[1]}" }
+    }
+
+    /** 中文季数转阿拉伯数字，覆盖常见一~二十写法 */
+    private fun chineseNumber(text: String): String {
+        val single = mapOf(
+            '一' to 1, '二' to 2, '三' to 3, '四' to 4, '五' to 5,
+            '六' to 6, '七' to 7, '八' to 8, '九' to 9,
+        )
+        single[text.singleOrNull()]?.let { return it.toString() }
+        val tenIndex = text.indexOf('十')
+        if (tenIndex >= 0) {
+            val head = if (tenIndex == 0) 1 else single[text[0]] ?: 1
+            val tail = text.getOrNull(tenIndex + 1)?.let { single[it] ?: 0 } ?: 0
+            return (head * 10 + tail).toString()
+        }
+        return text
     }
 
     /**
@@ -48,7 +130,7 @@ object VodMerger {
     fun cleanYear(year: String): String = yearRegex.find(year)?.value.orEmpty()
 
     /**
-     * 归并唯一键：清洗后片名 + 年份
+     * 归并唯一键：清洗后片名（含季数/番外等身份） + 年份
      */
     fun buildKey(name: String, year: String): String = "${cleanName(name)}|${cleanYear(year)}"
 
@@ -69,8 +151,8 @@ object VodMerger {
     }
 
     /**
-     * 按相关度排序：完全同名 > 以关键词开头 > 包含关键词，同级保持源返回顺序
-     * （稳定排序，保证每次搜索结果顺序一致，不会因为网络返回顺序抖动而跳变）
+     * 按相关度排序：完全同名 > 以关键词开头 > 包含关键词；
+     * 同匹配度下线路多的排前面，同级保持源返回顺序（稳定排序，避免结果顺序抖动）
      */
     fun sortByRelevance(
         itemList: List<VodAggregatedItem>,
@@ -86,34 +168,138 @@ object VodMerger {
                 else -> 3
             }
         }
-        return itemList.sortedBy { rank(it) }
+        return itemList.sortedWith(
+            compareBy<VodAggregatedItem> { rank(it) }.thenByDescending { it.lineCount }
+        )
+    }
+
+    /** 作品形态：只有明确的电影/多集剧信号才参与冲突判定 */
+    private enum class VodForm { UNKNOWN, MOVIE, SERIES }
+
+    private fun formOf(item: VodItem): VodForm = when {
+        seriesSignalRegex.containsMatchIn(item.remarks) -> VodForm.SERIES
+        movieSignalRegex.containsMatchIn(item.remarks) -> VodForm.MOVIE
+        else -> VodForm.UNKNOWN
+    }
+
+    /** 形态冲突：电影与多集剧不能合并；未知形态视为可合并 */
+    private fun isFormConflict(a: VodForm, b: VodForm): Boolean =
+        a != VodForm.UNKNOWN && b != VodForm.UNKNOWN && a != b
+
+    /** 归并组：key 一旦创建就不再变化，保证流式回填时卡片焦点稳定 */
+    private class MergeGroup(
+        val key: String,
+        var form: VodForm,
+        val items: MutableList<VodItem> = mutableListOf(),
+    )
+
+    /**
+     * 单条展示质量分：明确年份、非占位高清海报、简介长度、remarks 完整度
+     * 同分时 maxByOrNull 保留先到的条目，保证每次快照结果一致
+     */
+    private fun qualityOf(item: VodItem): Int {
+        var score = 0
+        if (cleanYear(item.year).isNotEmpty()) score += 40
+        if (item.poster.isNotBlank() && !lowQualityPosterRegex.containsMatchIn(item.poster)) score += 30
+        score += minOf(item.description.trim().length / 10, 10)
+        if (item.remarks.isNotBlank()) score += 5
+        return score
     }
 
     /**
-     * 归并点播条目：同一部影片合并为一张卡片，卡片内按接口地址/片单 id 去重线路
-     * 输入顺序即卡片顺序，保证结果稳定可复现
+     * 归并点播条目（两阶段，输入顺序即卡片顺序）
+     *
+     * 阶段一：按身份取「首条出现年份」作为锚点，锚点年份组用稳定 key `身份|锚点年份`；
+     * 阶段二：空年份条目回填到该组（不新建卡片、不改 key），年份与锚点不同或形态冲突时另起一组。
+     * 这样「空年份先到、明确年份后到」也能原地补上年份而不需要重建卡片。
      */
     fun merge(itemList: List<VodItem>): List<VodAggregatedItem> {
-        val groupMap = LinkedHashMap<String, MutableList<VodItem>>()
-
+        // 身份 → 首条出现的年份（决定该身份主组的稳定 key，后续快照不会变）
+        // 首条为空年份时，再用第一条明确年份做分组依据，保证不同年份仍被隔离
+        val anchorMap = LinkedHashMap<String, String>()
+        val firstExplicitYearMap = HashMap<String, String>()
         itemList.forEach { item ->
-            if (item.name.isBlank()) return@forEach
-            groupMap.getOrPut(buildKey(item.name, item.year)) { mutableListOf() }.add(item)
+            val identity = cleanName(item.name)
+            if (identity.isBlank()) return@forEach
+            if (!anchorMap.containsKey(identity)) anchorMap[identity] = cleanYear(item.year)
+            val year = cleanYear(item.year)
+            if (year.isNotEmpty() && !firstExplicitYearMap.containsKey(identity)) {
+                firstExplicitYearMap[identity] = year
+            }
         }
 
-        return groupMap.map { (_, items) ->
-            // 同一接口的同一条目只保留一次，避免多个关键词命中时线路重复；
-            // spider 站点共用同一个包地址，接口名也要参与去重，否则同一包内不同站点会被合并
-            val lines = items.distinctBy { "${it.apiUrl}|${it.apiName}|${it.vodId}|${it.playUrl}" }
+        val buckets = LinkedHashMap<String, MutableList<MergeGroup>>()
+        itemList.forEach { item ->
+            if (item.name.isBlank()) return@forEach
+            val identity = cleanName(item.name)
+            if (identity.isBlank()) return@forEach
+
+            val anchor = anchorMap[identity].orEmpty()
+            val year = cleanYear(item.year)
+            val groupYear = anchor.ifEmpty { firstExplicitYearMap[identity].orEmpty() }
+            // 明确年份与该身份主组年份不同 → 独立卡片（年份冲突禁止合并）；空年份 → 回填主组
+            val bucketKey = if (year.isNotEmpty() && groupYear.isNotEmpty() && year != groupYear) {
+                "$identity|$year"
+            } else {
+                "$identity|$anchor"
+            }
+
+            val form = formOf(item)
+            val groupList = buckets.getOrPut(bucketKey) { mutableListOf() }
+            val group = groupList.firstOrNull { !isFormConflict(it.form, form) }
+            if (group != null) {
+                group.items.add(item)
+                if (group.form == VodForm.UNKNOWN) group.form = form
+            } else {
+                // 形态冲突时给后到的一组加后缀，先到的组保持原 key
+                val key = if (groupList.isEmpty()) bucketKey else "$bucketKey|${form.name.lowercase()}"
+                groupList.add(MergeGroup(key, form, mutableListOf(item)))
+            }
+        }
+
+        return buckets.values.flatten().map { group ->
+            // 同一接口的同一条目只保留一次；spider 站点共用包地址，接口名也要参与去重
+            val lines = group.items.distinctBy { "${it.apiUrl}|${it.apiName}|${it.vodId}|${it.playUrl}" }
+            // 展示字段整体取自质量最高的主条目，避免「A 年份 + B 海报 + C 简介」拼装错位
+            val main = group.items.maxByOrNull { qualityOf(it) } ?: group.items.first()
 
             VodAggregatedItem(
-                name = items.first().name.trim(),
-                year = items.firstOrNull { it.year.isNotBlank() }?.year.orEmpty(),
-                poster = items.firstOrNull { it.poster.isNotBlank() }?.poster.orEmpty(),
-                remarks = items.firstOrNull { it.remarks.isNotBlank() }?.remarks.orEmpty(),
-                description = items.firstOrNull { it.description.isNotBlank() }?.description.orEmpty(),
+                name = main.name.trim(),
+                year = cleanYear(main.year),
+                poster = main.poster,
+                remarks = main.remarks,
+                description = main.description,
                 lines = lines,
+                mergeKey = group.key,
             )
         }
     }
+
+    /**
+     * 是否为「影视解说/速看」短视频条目
+     *
+     * 只认片名首/尾或括号内的精确特征词；片名中间的正常词汇（如「解说员」）不算。
+     */
+    fun isExplanationEntry(name: String): Boolean {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return false
+
+        val bracketHit = bracketRegex.findAll(trimmed).any { match ->
+            val inner = match.value.substring(1, match.value.length - 1).trim()
+            explanationTokenRegex.matchEntire(inner) != null
+        }
+        if (bracketHit) return true
+
+        val plain = bracketRegex.replace(trimmed, "").trim()
+        return explanationSuffixRegex.containsMatchIn(plain) ||
+                explanationPrefixRegex.containsMatchIn(plain)
+    }
+
+    /** 关键词本身带解说意图时不启用解说过滤 */
+    fun hasExplanationIntent(keyword: String): Boolean =
+        explanationIntentRegex.containsMatchIn(keyword)
+
+    /** 是否应把该条目当作解说干扰项过滤掉 */
+    fun shouldFilterExplanation(name: String, keyword: String): Boolean =
+        !hasExplanationIntent(keyword) && isExplanationEntry(name)
 }

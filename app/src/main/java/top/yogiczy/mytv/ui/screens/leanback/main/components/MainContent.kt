@@ -691,6 +691,18 @@ fun LeanbackMainContent(
     }
 }
 
+/**
+ * 子界面返回键拦截器：优先级高于页面级 onBackPressed
+ *
+ * 返回键在 [LeanbackBackPressHandledArea] 的根容器上就被消费，子界面自己拦不到；
+ * 需要「先关子视图、再退出页面」这类层级时（如搜索页的海报墙 ↔ 线路视图），
+ * 由子界面用 DisposableEffect 注册，返回 true 表示这次返回已被子界面消费。
+ */
+object LeanbackBackInterceptor {
+    @Volatile
+    var handler: (() -> Boolean)? = null
+}
+
 @Composable
 fun LeanbackBackPressHandledArea(
     onBackPressed: () -> Unit,
@@ -700,7 +712,7 @@ fun LeanbackBackPressHandledArea(
     modifier = Modifier
         .onPreviewKeyEvent {
             if (it.key == Key.Back && it.type == KeyEventType.KeyUp) {
-                onBackPressed()
+                if (LeanbackBackInterceptor.handler?.invoke() != true) onBackPressed()
                 true
             } else {
                 false

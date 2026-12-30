@@ -2,6 +2,7 @@ package top.yogiczy.mytv.data.repositories.vod
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -53,14 +54,43 @@ class VodMergerTitleMatchTest {
     }
 
     @Test
-    fun `归并键忽略季数与清晰度后缀，同一部影片只留一张卡片`() {
-        assertEquals(
+    fun `归并键隔离季数身份，只剥离画质语言与分集噪声`() {
+        // 季数属于作品身份：第一季/第二季/Season 2/S2 绝不能合并到一起
+        assertNotEquals(
             VodMerger.buildKey("庆余年", ""),
             VodMerger.buildKey("庆余年 第二季", ""),
         )
+        assertNotEquals(
+            VodMerger.buildKey("庆余年 第1季", ""),
+            VodMerger.buildKey("庆余年 第2季", ""),
+        )
+        // 季数的不同写法归到同一身份
+        assertEquals(
+            VodMerger.buildKey("庆余年 第二季", ""),
+            VodMerger.buildKey("庆余年 Season 2", ""),
+        )
+        assertEquals(
+            VodMerger.buildKey("庆余年 第二季", ""),
+            VodMerger.buildKey("庆余年 S2", ""),
+        )
+        // 纯噪声后缀/括号仍被剥离
         assertEquals(
             VodMerger.buildKey("流浪地球", ""),
             VodMerger.buildKey("流浪地球（国语版）4K", ""),
         )
+        assertEquals(
+            VodMerger.buildKey("名侦探柯南", ""),
+            VodMerger.buildKey("名侦探柯南 第12集", ""),
+        )
+    }
+
+    @Test
+    fun `前传 番外 特别篇 电影版与身份括号不会被剥离`() {
+        val base = VodMerger.buildKey("流浪地球", "")
+        listOf("流浪地球前传", "流浪地球番外篇", "流浪地球特别篇", "流浪地球电影版")
+            .forEach { name -> assertNotEquals("应隔离：$name", base, VodMerger.buildKey(name, "")) }
+        assertNotEquals(base, VodMerger.buildKey("流浪地球（番外篇）", ""))
+        // 括号内是纯画质噪声时才删除
+        assertEquals(base, VodMerger.buildKey("流浪地球(HD)", ""))
     }
 }

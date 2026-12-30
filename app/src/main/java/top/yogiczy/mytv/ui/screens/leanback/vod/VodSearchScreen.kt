@@ -5,10 +5,12 @@ import android.view.inputmethod.InputMethodManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -37,6 +39,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
@@ -46,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import androidx.tv.foundation.lazy.grid.TvGridCells
 import androidx.tv.foundation.lazy.grid.TvLazyVerticalGrid
 import androidx.tv.foundation.lazy.grid.itemsIndexed
+import androidx.tv.foundation.lazy.grid.rememberTvLazyGridState
 import androidx.tv.foundation.lazy.list.TvLazyColumn
 import androidx.tv.foundation.lazy.list.TvLazyRow
 import androidx.tv.foundation.lazy.list.itemsIndexed
@@ -71,7 +75,9 @@ import top.yogiczy.mytv.data.repositories.vod.VodSourceRepository
 import top.yogiczy.mytv.data.repositories.vod.VodSpeedTester
 import top.yogiczy.mytv.ui.rememberLeanbackChildPadding
 import top.yogiczy.mytv.ui.screens.leanback.components.LeanbackPosterCard
+import top.yogiczy.mytv.ui.screens.leanback.components.LeanbackPosterImage
 import top.yogiczy.mytv.ui.screens.leanback.home.components.POSTER_WALL_COLUMNS
+import top.yogiczy.mytv.ui.screens.leanback.main.components.LeanbackBackInterceptor
 import top.yogiczy.mytv.ui.screens.leanback.toast.LeanbackToastState
 import top.yogiczy.mytv.ui.utils.handleLeanbackKeyEvents
 
@@ -141,9 +147,11 @@ fun LeanbackVodSearchScreen(
     var lineList by remember { mutableStateOf<List<VodLineSpeed>>(emptyList()) }
     var testing by remember { mutableStateOf(false) }
     var playingLine by remember { mutableStateOf(false) }
-    // 是否已进入搜索态（决定主区域展示海报网格还是历史/推荐词）与线路面板开关
+    // 是否已进入搜索态（决定主区域展示海报网格还是历史/推荐词）
     var searchStarted by remember { mutableStateOf(initialKeyword.isNotBlank()) }
-    var showLinePanel by remember { mutableStateOf(false) }
+    // 非空表示处于「全宽线路视图」；值即来源海报的稳定 key，返回时据此精确还原焦点
+    var lineViewKey by remember { mutableStateOf<String?>(null) }
+    var restorePosterKey by remember { mutableStateOf<String?>(null) }
 
     // 搜索历史与「收藏 + 观看历史」片名：SP/JSON 读取统一在 IO 线程，避免主线程解析
     var historyList by remember { mutableStateOf(emptyList<String>()) }
@@ -161,6 +169,10 @@ fun LeanbackVodSearchScreen(
     val firstChipFocusRequester = remember { FocusRequester() }
     val firstResultFocusRequester = remember { FocusRequester() }
     val firstLineFocusRequester = remember { FocusRequester() }
+    val restorePosterFocusRequester = remember { FocusRequester() }
+    val lineViewBackFocusRequester = remember { FocusRequester() }
+    // 海报网格状态提到视图切换之外：海报墙 ↔ 线路视图来回切换时滚动位置不丢
+    val gridState = rememberTvLazyGridState()
     var focusResultList by remember { mutableStateOf(false) }
     var focusLineList by remember { mutableStateOf(false) }
 
@@ -199,9 +211,28 @@ fun LeanbackVodSearchScreen(
     // 中文关键词没有首字母候选时回落热门推荐，保证「上方中文联想词」始终可点选
     val suggestionList = pinyinCandidates.ifEmpty { hotWords }
 
+    /** 从全宽线路视图退回海报墙：视图先切回，再把焦点精确还给刚点开的那张海报 */
+    fun backToPosters() {
+        val key = lineViewKey ?: return
+        lineViewKey = null
+        restorePosterKey = key
+    }
+
+    // 严格返回键层级：线路视图下由子界面优先消费返回键，海报墙视图才走页面级返回
+    DisposableEffect(lineViewKey) {
+        LeanbackBackInterceptor.handler = if (lineViewKey != null) {
+            { backToPosters(); true }
+        } else {
+            null
+        }
+        onDispose { LeanbackBackInterceptor.handler = null }
+    }
+    BackHandler(enabled = lineViewKey != null) { backToPosters() }
+
     /** 输入法收起后的焦点落点：内容区无任何可用项时兜底回顶部「搜索」按钮 */
     fun focusRestoreTarget(): FocusRequester = when {
-        showLinePanel && lineList.isNotEmpty() -> firstLineFocusRequester
+        lineViewKey != null && lineList.isNotEmpty() -> firstLineFocusRequester
+        lineViewKey != null -> lineViewBackFocusRequester
         searchStarted && resultList.isNotEmpty() -> firstResultFocusRequester
         // 搜索态只渲染联想词行，未搜索态才渲染历史行：按当前实际挂载的节点选锚点
         searchStarted && suggestionList.isNotEmpty() -> firstChipFocusRequester
@@ -242,9 +273,26 @@ fun LeanbackVodSearchScreen(
     }
 
     // 懒列表节点要等布局后才存在：重试若干帧再交焦点，避免「请求早于节点挂载」而失效
+    // 返回海报墙后按稳定 key 精确还原焦点（懒列表节点要等布局后才存在）
+    LaunchedEffect(restorePosterKey, resultList, lineViewKey) {
+        if (restorePosterKey == null || lineViewKey != null) return@LaunchedEffect
+        for (i in 0 until 6) {
+            if (runCatching { restorePosterFocusRequester.requestFocus() }.isSuccess) {
+                restorePosterKey = null
+                break
+            }
+            delay(40)
+        }
+        // 原海报节点迟迟没挂载时不能丢焦点：兜底回顶部「搜索」按钮
+        if (restorePosterKey != null) {
+            runCatching { searchButtonFocusRequester.requestFocus() }
+            restorePosterKey = null
+        }
+    }
+
     LaunchedEffect(
         pendingFocusRestore, focusResultList, focusLineList,
-        historyList, suggestionList, resultList, lineList, showLinePanel,
+        historyList, suggestionList, resultList, lineList, lineViewKey,
     ) {
         if (pendingFocusRestore) {
             if (imeVisible) return@LaunchedEffect
@@ -343,7 +391,8 @@ fun LeanbackVodSearchScreen(
         searching = true
         searchingKeyword = searchKeyword
         searchStarted = true
-        showLinePanel = false
+        lineViewKey = null
+        restorePosterKey = null
         resultList = emptyList()
         selectedItem = null
         lineList = emptyList()
@@ -385,9 +434,9 @@ fun LeanbackVodSearchScreen(
 
                     // 增量刷新不能打断用户：选中项按「清洗片名 + 年份」保留，
                     // 右侧线路只追加新到的、不重排已有线路，保证焦点与测速结果都不丢
-                    val selectedKey = selectedItem?.let { VodMerger.buildKey(it.name, it.year) }
+                    val selectedKey = selectedItem?.stableKey
                     val refreshedSelected = selectedKey?.let { key ->
-                        resultList.firstOrNull { VodMerger.buildKey(it.name, it.year) == key }
+                        resultList.firstOrNull { it.stableKey == key }
                     }
                     if (refreshedSelected != null) {
                         selectedItem = refreshedSelected
@@ -458,9 +507,8 @@ fun LeanbackVodSearchScreen(
 
         testing = true
         // 增量刷新会重建卡片实例，这里按「清洗片名 + 年份」判断是否仍停留在原卡片
-        val itemKey = VodMerger.buildKey(item.name, item.year)
-        fun isStillSelected(): Boolean =
-            selectedItem?.let { VodMerger.buildKey(it.name, it.year) } == itemKey
+        val itemKey = item.stableKey
+        fun isStillSelected(): Boolean = selectedItem?.stableKey == itemKey
 
         coroutineScope.launch {
             val sorted = runCatching {
@@ -596,7 +644,8 @@ fun LeanbackVodSearchScreen(
                     onSelect = {
                         keyword = ""
                         searchStarted = false
-                        showLinePanel = false
+                        lineViewKey = null
+                        restorePosterKey = null
                         resultList = emptyList()
                         selectedItem = null
                         lineList = emptyList()
@@ -613,7 +662,21 @@ fun LeanbackVodSearchScreen(
                 )
             }
 
-            if (searchStarted) {
+            val lineViewItem = selectedItem?.takeIf { lineViewKey != null }
+            if (lineViewItem != null) {
+                // 全宽线路视图：左侧高清海报 + 片名/年份/线路总数，右侧完整铺开全部线路
+                LeanbackVodSearchLineView(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    item = lineViewItem,
+                    lineList = lineList,
+                    testing = testing,
+                    backFocusRequester = lineViewBackFocusRequester,
+                    firstLineFocusRequester = firstLineFocusRequester,
+                    onBack = { backToPosters() },
+                    onTestAll = { testAllLines() },
+                    onSelectLine = { playLine(it) },
+                )
+            } else if (searchStarted) {
                 // 搜索态：上方保留一行中文联想词（纯字母空态时可直接点选改搜中文片名）
                 if (suggestionList.isNotEmpty()) {
                     LeanbackVodSearchChipRow(
@@ -633,37 +696,60 @@ fun LeanbackVodSearchScreen(
                         TvLazyVerticalGrid(
                             columns = TvGridCells.Fixed(POSTER_WALL_COLUMNS),
                             modifier = Modifier.fillMaxSize(),
+                            // 状态提到视图外：海报墙 ↔ 线路视图切换后滚动位置与焦点都不丢
+                            state = gridState,
                             contentPadding = PaddingValues(top = 8.dp, bottom = 16.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            // 「清洗片名 + 年份」稳定 key：流式插入新结果时焦点仍留在原来那张卡片上
+                            // 归并稳定 key：流式回填年份时也不会重建卡片、不会抢走焦点
                             itemsIndexed(
                                 resultList,
-                                key = { _, item -> VodMerger.buildKey(item.name, item.year) },
+                                key = { _, item -> item.stableKey },
                             ) { index, item ->
-                                LeanbackPosterCard(
-                                    item = VodPosterItem(name = item.name, year = item.year, poster = item.poster),
-                                    focusRequester = if (index == 0) {
-                                        firstResultFocusRequester
-                                    } else {
-                                        remember { FocusRequester() }
-                                    },
-                                    // 首行按上回到顶部「搜索」按钮，避免焦点被困在海报网格里
-                                    onUpFromFirstRow = if (index < POSTER_WALL_COLUMNS) {
-                                        { runCatching { searchButtonFocusRequester.requestFocus() } }
-                                    } else {
-                                        null
-                                    },
-                                    onSelect = {
-                                        if (item.lineCount == 0) {
-                                            LeanbackToastState.I.showToast("《${item.name}》暂无可用线路")
+                                Box {
+                                    LeanbackPosterCard(
+                                        item = VodPosterItem(
+                                            name = item.name, year = item.year, poster = item.poster,
+                                        ),
+                                        focusRequester = when {
+                                            // 从线路视图返回时精确还原到刚才点开的那张海报
+                                            item.stableKey == restorePosterKey -> restorePosterFocusRequester
+                                            index == 0 -> firstResultFocusRequester
+                                            else -> remember { FocusRequester() }
+                                        },
+                                        // 首行按上回到顶部「搜索」按钮，避免焦点被困在海报网格里
+                                        onUpFromFirstRow = if (index < POSTER_WALL_COLUMNS) {
+                                            { runCatching { searchButtonFocusRequester.requestFocus() } }
                                         } else {
-                                            selectItem(item, focusLines = true)
-                                            showLinePanel = true
-                                        }
-                                    },
-                                )
+                                            null
+                                        },
+                                        onSelect = {
+                                            if (item.lineCount == 0) {
+                                                LeanbackToastState.I.showToast("《${item.name}》暂无可用线路")
+                                            } else {
+                                                selectItem(item, focusLines = true)
+                                                lineViewKey = item.stableKey
+                                                pendingFocusRestore = true
+                                            }
+                                        },
+                                    )
+                                    // 线路数量徽章：不点进详情就能一眼看出哪张海报线路最充足
+                                    Text(
+                                        text = "${item.lineCount} 条线路",
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(8.dp)
+                                            .background(
+                                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.92f),
+                                                shape = RoundedCornerShape(6.dp),
+                                            )
+                                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1,
+                                    )
+                                }
                             }
                         }
                     }
@@ -690,60 +776,6 @@ fun LeanbackVodSearchScreen(
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                        }
-                    }
-
-                    // 线路面板：只在选中卡片后展开，可用「收起」按钮关闭，避免抢占返回键层级
-                    if (showLinePanel) {
-                        Column(
-                            modifier = Modifier
-                                .align(Alignment.CenterEnd)
-                                .fillMaxHeight()
-                                .width(430.dp)
-                                .background(
-                                    color = MaterialTheme.colorScheme.surfaceVariant,
-                                    shape = RoundedCornerShape(10.dp),
-                                )
-                                .padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                text = "线路列表（${lineList.size} 条，按速率降序）",
-                                style = MaterialTheme.typography.titleSmall,
-                                maxLines = 1,
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                LeanbackVodSearchChip(
-                                    text = if (testing) "测速中…" else "全部测速并排序",
-                                    onSelect = { testAllLines() },
-                                )
-                                LeanbackVodSearchChip(
-                                    text = "收起",
-                                    onSelect = {
-                                        showLinePanel = false
-                                        focusResultList = true
-                                    },
-                                )
-                            }
-                            TvLazyColumn(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                // 线路同样用稳定 key：新线路只在末尾追加，已有线路的焦点与测速状态不受影响
-                                itemsIndexed(
-                                    lineList,
-                                    key = { _, line -> vodLineKey(line.item) },
-                                ) { index, line ->
-                                    LeanbackVodSearchLineItem(
-                                        index = index,
-                                        line = line,
-                                        isTesting = testing,
-                                        focusRequester = if (index == 0) firstLineFocusRequester else null,
-                                        // 确认键一次即播放：无直链时先补拉分集，仍无地址则明确提示原因
-                                        onSelect = { playLine(line) },
-                                    )
-                                }
-                            }
                         }
                     }
                 }
@@ -919,6 +951,106 @@ private fun LeanbackVodSearchChip(
 }
 
 /**
+ * 全宽影片线路选择视图：左侧高清海报 + 片名/年份/线路总数，右侧完整铺开全部线路
+ * 顶部「← 返回搜索结果」按钮可聚焦；在线路列表按左方向键也退回海报墙
+ */
+@Composable
+private fun LeanbackVodSearchLineView(
+    modifier: Modifier = Modifier,
+    item: VodAggregatedItem,
+    lineList: List<VodLineSpeed>,
+    testing: Boolean,
+    backFocusRequester: FocusRequester,
+    firstLineFocusRequester: FocusRequester,
+    onBack: () -> Unit = {},
+    onTestAll: () -> Unit = {},
+    onSelectLine: (VodLineSpeed) -> Unit = {},
+) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            LeanbackVodSearchChip(
+                text = "← 返回搜索结果",
+                focusRequester = backFocusRequester,
+                onSelect = onBack,
+            )
+            LeanbackVodSearchChip(
+                text = if (testing) "测速中…" else "全部测速并排序",
+                onSelect = onTestAll,
+            )
+            Text(
+                text = "《${item.name}》 · ${item.year.ifBlank { "年份未知" }} · 共 ${lineList.size} 条线路",
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+            )
+        }
+
+        Row(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(20.dp),
+        ) {
+            Column(
+                modifier = Modifier.width(260.dp).fillMaxHeight(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(2f / 3f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                ) {
+                    LeanbackPosterImage(
+                        url = item.poster,
+                        contentDescription = item.name,
+                        modifier = Modifier.fillMaxSize(),
+                        requestWidth = 260.dp,
+                    )
+                }
+                Text(text = item.name, style = MaterialTheme.typography.titleMedium, maxLines = 2)
+                Text(
+                    text = "${item.year.ifBlank { "年份未知" }} · ${lineList.size} 条线路（按速率降序）",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+                if (item.description.isNotBlank()) {
+                    Text(
+                        text = item.description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 4,
+                    )
+                }
+            }
+
+            TvLazyColumn(
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                // 线路同样用稳定 key：新线路只在末尾追加，已有线路的焦点与测速状态不受影响
+                itemsIndexed(
+                    lineList,
+                    key = { _, line -> vodLineKey(line.item) },
+                ) { index, line ->
+                    LeanbackVodSearchLineItem(
+                        index = index,
+                        line = line,
+                        isTesting = testing,
+                        focusRequester = if (index == 0) firstLineFocusRequester else null,
+                        onLeft = onBack,
+                        // 确认键一次即播放：无直链时先补拉分集，仍无地址则明确提示原因
+                        onSelect = { onSelectLine(line) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
  * 线路条目：来源名称 + 播放地址 + 当前测速速率/失败原因
  * 确认键在 ACTION_DOWN 立即播放该线路（不注册长按，保证一次按键即生效）
  */
@@ -929,6 +1061,7 @@ private fun LeanbackVodSearchLineItem(
     line: VodLineSpeed,
     isTesting: Boolean,
     focusRequester: FocusRequester? = null,
+    onLeft: () -> Unit = {},
     onSelect: () -> Unit = {},
 ) {
     var isFocused by remember { mutableStateOf(false) }
@@ -955,7 +1088,7 @@ private fun LeanbackVodSearchLineItem(
                     Modifier
                 }
             )
-            .handleLeanbackKeyEvents(onSelect = onSelect),
+            .handleLeanbackKeyEvents(onSelect = onSelect, onLeft = onLeft),
         selected = false,
         onClick = { },
         headlineContent = {

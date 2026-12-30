@@ -401,12 +401,18 @@ class VodRepository {
                 emptyList()
             }
 
-            hitMap[VodSearchApiRanking.keyOf(api)] = itemList.isNotEmpty()
-            if (itemList.isEmpty()) return
+            // 关键词不含解说意图时，精准剔除「影视解说/速看」短视频条目，避免污染正片卡片
+            val filteredList = if (VodMerger.hasExplanationIntent(searchKeyword)) {
+                itemList
+            } else {
+                itemList.filterNot { VodMerger.isExplanationEntry(it.name) }
+            }
+            hitMap[VodSearchApiRanking.keyOf(api)] = filteredList.isNotEmpty()
+            if (filteredList.isEmpty()) return
 
             // 归并与发送都在锁内完成，保证快照顺序与累积列表一致
             mergeMutex.withLock {
-                mergedItemList.addAll(itemList)
+                mergedItemList.addAll(filteredList)
                 send(VodMerger.merge(mergedItemList))
             }
         }

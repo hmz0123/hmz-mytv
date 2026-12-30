@@ -75,9 +75,18 @@ data class VodAggregatedItem(
 
     /** 所有可用线路（每条线路对应一个点播源接口的条目） */
     val lines: List<VodItem> = emptyList(),
+
+    /**
+     * 归并稳定 key（清洗片名 + 锚点年份），由 VodMerger 写入
+     * 流式回填年份时该 key 不变，界面用它做懒列表 key 避免焦点跳动
+     */
+    val mergeKey: String = "",
 ) {
     /** 线路数量 */
     val lineCount: Int get() = lines.size
+
+    /** 懒列表稳定 key：兼容未走归并的数据 */
+    val stableKey: String get() = mergeKey.ifBlank { "$name|$year" }
 }
 
 /**
