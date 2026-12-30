@@ -37,6 +37,9 @@ import androidx.compose.ui.unit.dp
 import androidx.tv.foundation.lazy.grid.TvGridCells
 import androidx.tv.foundation.lazy.grid.TvLazyVerticalGrid
 import androidx.tv.foundation.lazy.grid.itemsIndexed
+import androidx.tv.foundation.lazy.list.TvLazyRow
+import androidx.tv.foundation.lazy.list.items
+import top.yogiczy.mytv.data.entities.VodPlayLine
 import top.yogiczy.mytv.data.entities.VodPlaybackRequest
 import top.yogiczy.mytv.ui.rememberLeanbackChildPadding
 import top.yogiczy.mytv.ui.screens.leanback.components.LeanbackActionButton
@@ -59,6 +62,7 @@ fun LeanbackVodEpisodePanel(
     onRestart: () -> Unit = {},
     onExitVod: () -> Unit = {},
     onCycleSpeed: () -> Unit = {},
+    onLineSelect: (VodPlayLine) -> Unit = {},
     speed: Float = 1f,
     modifier: Modifier = Modifier,
 ) {
@@ -126,6 +130,48 @@ fun LeanbackVodEpisodePanel(
                 )
             }
 
+            // 线路切换：当前线路 + 其它候选线路（自动换线时已失败被移出候选的线路不再出现）。
+            // 确认键立即换源，换源后继承当前播放进度（由上层统一处理），面板随之关闭。
+            val candidateLines = request.lines.filterNot { it.name == request.lineName }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "线路",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                TvLazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item {
+                        LeanbackVodLineChip(
+                            text = request.lineName.ifBlank { "当前线路" },
+                            selected = true,
+                            // 选中当前线路时由上层提示「已经是当前线路」，避免按了没反应
+                            onSelect = {
+                                onLineSelect(
+                                    VodPlayLine(
+                                        name = request.lineName,
+                                        episodes = request.episodes,
+                                        pan = request.pan,
+                                    )
+                                )
+                            },
+                        )
+                    }
+                    items(candidateLines) { line ->
+                        LeanbackVodLineChip(
+                            text = line.name.ifBlank { "线路" },
+                            selected = false,
+                            onSelect = { onLineSelect(line) },
+                        )
+                    }
+                }
+            }
+
             val episodes = request.episodes
 
             if (episodes.isEmpty()) {
@@ -168,7 +214,8 @@ fun LeanbackVodEpisodePanel(
 
             // 播放进度提示：让用户知道当前看到哪里（断点续播的入口在详情页）
             Text(
-                text = "提示：退出后可继续上次播放位置；如需从头播放，按「从头播放本集」",
+                text = "提示：换线路会自动继承当前播放进度；退出后可继续上次播放位置；" +
+                        "如需从头播放，按「从头播放本集」",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

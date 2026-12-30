@@ -24,6 +24,7 @@ import top.yogiczy.mytv.data.entities.VodPlaybackProgress
 import top.yogiczy.mytv.data.entities.VodPlayLine
 import top.yogiczy.mytv.data.entities.VodPlaybackRequest
 import top.yogiczy.mytv.data.repositories.iptv.IptvHealthRepository
+import top.yogiczy.mytv.data.repositories.vod.VodLineSwitchPlanner
 import top.yogiczy.mytv.data.repositories.vod.VodLocalRecordRepository
 import top.yogiczy.mytv.data.repositories.vod.VodPanPolicy
 import top.yogiczy.mytv.data.utils.Constants
@@ -427,15 +428,20 @@ class LeanbackMainContentState(
      */
     private fun switchToBestUrl(reason: String) {
         val playingUrl = currentUrl() ?: return
+        // 当前线路已被判定失败：进入「刚失败」冷却期，冷却内不再被自动选中（手动切线路不受影响）
+        IptvHealthRepository.markPlayFailed(playingUrl)
+
         val currentScore = IptvHealthRepository.scoreOf(playingUrl)
 
         val bestUrlIdx = _urlOrder.firstOrNull { idx ->
             idx != _currentIptvUrlIdx &&
+                    !IptvHealthRepository.isCoolingDown(_currentIptv.urlList[idx]) &&
                     IptvHealthRepository.scoreOf(_currentIptv.urlList[idx]) > currentScore
         }
             // 无更高分时先试其它未沉底线路（分数可略低），仍受下方自动切源窗口限流
             ?: _urlOrder.firstOrNull { idx ->
                 idx != _currentIptvUrlIdx &&
+                        !IptvHealthRepository.isCoolingDown(_currentIptv.urlList[idx]) &&
                         !IptvHealthRepository.isSunk(_currentIptv.urlList[idx])
             }
 
@@ -457,16 +463,21 @@ class LeanbackMainContentState(
             return
         }
 
+        // 窗口上限按「未尝试线路数」放宽：源端给出 6~8 条备用线路时，
+        // 固定 3 次/分钟会在还有可用线路没试过时就提前放弃自动切换
+        val untriedCount = (
+                _currentIptv.urlList.size - 1 -
+                        IptvHealthRepository.coolingDownCount(_currentIptv.urlList)
+                ).coerceAtLeast(1)
+        val maxPerWindow = maxOf(Constants.LIVE_AUTO_SWITCH_MAX_PER_WINDOW, untriedCount)
+
         val now = System.currentTimeMillis()
         if (now - autoSwitchWindowStart > Constants.LIVE_AUTO_SWITCH_WINDOW) {
             autoSwitchWindowStart = now
             autoSwitchCount = 0
         }
-        if (autoSwitchCount >= Constants.LIVE_AUTO_SWITCH_MAX_PER_WINDOW) {
-            log.w(
-                "$reason，自动切源已达上限" +
-                        "（${Constants.LIVE_AUTO_SWITCH_MAX_PER_WINDOW} 次/分钟），停止自动切换"
-            )
+        if (autoSwitchCount >= maxPerWindow) {
+            log.w("$reason，自动切源已达上限（$maxPerWindow 次/分钟），停止自动切换")
             LeanbackToastState.I.showToast("线路均不可用，请手动选择线路")
             return
         }
@@ -572,12 +583,17 @@ class LeanbackMainContentState(
         }
 
         _currentIptvUrlIdx = if (urlIdx == null) {
-            // 优先从记忆中选择可播放的域名；没有记忆时按健康分取第一路高分线路（低分线路已沉底）
-            val rememberedIdx = _currentIptv.urlList.indexOfFirst {
-                SP.iptvPlayableHostList.contains(getUrlHost(it))
+            // 自动选首选线路：跳过「刚失败」冷却中的线路（手动切线路不受影响）；
+            // 优先从记忆中选择可播放的域名，没有记忆时按健康分取第一路高分线路（低分线路已沉底）
+            val urlList = _currentIptv.urlList
+            val rememberedIdx = urlList.indexOfFirst {
+                !IptvHealthRepository.isCoolingDown(it) && SP.iptvPlayableHostList.contains(getUrlHost(it))
             }
+            val orderedIndices = IptvHealthRepository.orderUrlIndices(urlList)
             if (rememberedIdx >= 0) rememberedIdx
-            else IptvHealthRepository.orderUrlIndices(_currentIptv.urlList).firstOrNull() ?: 0
+            else orderedIndices.firstOrNull { !IptvHealthRepository.isCoolingDown(urlList[it]) }
+                ?: orderedIndices.firstOrNull()
+                ?: 0
         } else {
             (urlIdx + _currentIptv.urlList.size) % _currentIptv.urlList.size
         }
@@ -586,9 +602,12 @@ class LeanbackMainContentState(
         log.d("播放${iptv.name}（${_currentIptvUrlIdx + 1}/${_currentIptv.urlList.size}）: $url")
 
         // 手动同频道切线路时明确提示「线路 X/N」，让用户清楚当前播的是第几路、共几路；
-        // 自动切源已自行提示、换台（iptv 变化）由临时面板展示，这里都不重复弹
+        // 自动切源已自行提示、换台（iptv 变化）由临时面板展示，这里都不重复弹。
+        // X 取健康分序里的位置：排序后原始下标已经不能代表「当前是第几路」。
         if (!byAuto && urlIdx != null && iptv === _currentIptv && _currentIptv.urlList.size > 1) {
-            LeanbackToastState.I.showToast("线路 ${_currentIptvUrlIdx + 1}/${_currentIptv.urlList.size}")
+            val order = IptvHealthRepository.orderUrlIndices(_currentIptv.urlList)
+            val position = LiveLineOrder.displayPosition(order, _currentIptvUrlIdx)
+            LeanbackToastState.I.showToast("线路 $position/${_currentIptv.urlList.size}")
         }
 
         // 刷新沉底排序，并在后台探活其它线路（两者都不在播放入口阻塞主线程）
@@ -604,6 +623,33 @@ class LeanbackMainContentState(
 
     fun changeCurrentIptvToNext() {
         changeCurrentIptv(getNextIptv())
+    }
+
+    /**
+     * 手动切线路（直播态左右键 / 滑动手势）
+     *
+     * 在健康分序上前后移动并跳过已沉底线路，避免手动切线把用户带到已知坏线路上；
+     * 只有一条线路或其余线路全部沉底时给出明确提示，不做「按了没反应」的静默失败。
+     *
+     * @param step +1 切到健康分序的下一条，-1 切到上一条
+     */
+    fun changeCurrentIptvUrlByOrder(step: Int) {
+        val urlList = _currentIptv.urlList
+        if (urlList.size <= 1) {
+            LeanbackToastState.I.showToast("当前频道只有一条线路")
+            return
+        }
+
+        val order = IptvHealthRepository.orderUrlIndices(urlList)
+        val target = LiveLineOrder.neighbor(order, _currentIptvUrlIdx, step) { idx ->
+            IptvHealthRepository.isSunk(urlList[idx])
+        }
+        if (target == null) {
+            LeanbackToastState.I.showToast("没有其它可用线路")
+            return
+        }
+
+        changeCurrentIptv(_currentIptv, target)
     }
 
     /** ==================== 点播播放控制 ==================== */
@@ -672,8 +718,9 @@ class LeanbackMainContentState(
      * 规则：
      * 1. 同一线路 [Constants.LIVE_FAULT_DEDUPE_INTERVAL] 内只处理一次（断流时 onError 会连续回调）；
      * 2. 依次尝试同一影片的其它线路（请求里的 lines 按详情页顺序给出，尝试过的会被移除；
-     *    新线路优先沿用当前集下标，越界则回到第一集）；
-     * 3. 全部线路都失败才进入失败态，由失败面板让用户手动换线路 / 选集 / 返回详情。
+     *    新线路按集名数字对齐同一集，集名对不上才回落原下标，越界则回到第一集）；
+     * 3. 换线继承当前播放进度，不把用户看到一半的位置丢掉；
+     * 4. 全部线路都失败才进入失败态，由失败面板让用户手动换线路 / 选集 / 返回详情。
      */
     private fun handleVodLineFault(reason: String) {
         if (!_isVodPlayback) return
@@ -694,10 +741,13 @@ class LeanbackMainContentState(
             return
         }
 
+        // 换线前先落库当前进度：即使新线路再次失败，也不会丢掉已经看到的位置
+        saveVodProgress(force = true)
+
         LeanbackToastState.I.showToast("$reason，正在自动切换下一线路")
         // 不在播放器自己的错误回调里同步 prepare（避免重入），交给主线程协程下一帧执行
         val request = _vodRequest
-        coroutineScope.launch { playVod(request.switchToLine(nextLine)) }
+        coroutineScope.launch { playVod(switchVodLineRequest(request, nextLine)) }
     }
 
     /** 手动「换线路」（失败面板按钮 / 点播失败态确认键） */
@@ -712,7 +762,8 @@ class LeanbackMainContentState(
 
         lastVodFaultUrl = null
         lastVodFaultAt = 0L
-        playVod(_vodRequest.switchToLine(nextLine))
+        saveVodProgress(force = true)
+        playVod(switchVodLineRequest(_vodRequest, nextLine))
     }
 
     /**
@@ -743,7 +794,7 @@ class LeanbackMainContentState(
         _vodPanBlockedRequest = null
         lastVodFaultUrl = null
         lastVodFaultAt = 0L
-        playVod(blocked.switchToLine(nextLine))
+        playVod(switchVodLineRequest(blocked, nextLine))
     }
 
     /** 关闭网盘说明面板（返回详情页由界面层负责跳转） */
@@ -752,34 +803,56 @@ class LeanbackMainContentState(
     }
 
     /**
-     * 切到指定线路：保留当前集下标（越界退回第一集），
-     * 并把当前线路与新线路都移出候选，保证自动换线最多尝试「线路数量」次，不会无限循环
+     * 生成「切到指定线路」的播放请求：继承当前播放进度，并按集名对齐目标集
      *
-     * 线路级兜底：若当前集在新线路上是需要网盘授权的分享链接/空地址（或者同名集只有占位地址），
-     * 则改用该线路里第一条可直接播放的直链，避免「明明有直链却仍被拦下」。
+     * 进度来源：
+     * 1. 点播正在播放时取播放器当前位置（换源后从同一位置继续）；
+     * 2. 尚未进入点播态（如网盘说明面板里换线）时沿用请求里的续播位置——
+     *    此时播放器可能还在播直播，绝不能把直播位置当成点播进度继承。
+     *
+     * 集对齐与线路级兜底统一交给 [VodLineSwitchPlanner]（纯函数，可单测）。
+     *
+     * @param retainCurrentLine 手动换源时保留原线路作为候选，方便用户随时切回
      */
-    private fun VodPlaybackRequest.switchToLine(line: VodPlayLine): VodPlaybackRequest {
-        val targetIndex = episodeIndex.coerceIn(0, (line.episodes.size - 1).coerceAtLeast(0))
-        val preferredEpisode = line.episodes.getOrNull(targetIndex)
-        val targetEpisode = preferredEpisode
-            ?.takeIf { VodPanPolicy.isPlayableEpisode(line.pan, it.url) }
-            ?: line.episodes.firstOrNull { VodPanPolicy.isPlayableEpisode(line.pan, it.url) }
-            ?: preferredEpisode
-            ?: line.episodes.first()
+    private fun switchVodLineRequest(
+        base: VodPlaybackRequest,
+        line: VodPlayLine,
+        retainCurrentLine: Boolean = false,
+    ): VodPlaybackRequest {
+        val playingMs = if (_isVodPlayback) videoPlayerState.currentPosition() else 0L
+        val inheritMs = when {
+            playingMs > 0 -> playingMs
+            base.startPositionMs > 0 -> base.startPositionMs
+            else -> 0L
+        }
+        return VodLineSwitchPlanner.switchToLine(base, line, inheritMs, retainCurrentLine)
+    }
 
-        val targetEpisodeIndex = line.episodes.indexOfFirst { it.url == targetEpisode.url }
-            .takeIf { it >= 0 } ?: targetIndex
+    /**
+     * 播放中主动换源（选集面板「线路」行）
+     *
+     * 与自动换线共用同一套「继承播放进度 + 按集名对齐」逻辑，区别只有两点：
+     * 1. 手动换源保留原线路作为候选（自动换线会把当前线路移出候选，避免无限互切）；
+     * 2. 选中当前线路时只提示不动作，避免「按了没反应」。
+     * 起播后由 [playVod] 统一关闭选集面板，让用户直接看到换源后的画面。
+     */
+    fun switchVodLine(line: VodPlayLine) {
+        if (!_isVodPlayback) return
 
-        return copy(
-            lineName = line.name,
-            playUrl = targetEpisode.url,
-            episodes = line.episodes,
-            episodeIndex = targetEpisodeIndex,
-            startPositionMs = 0L,
-            // 网盘标记必须跟着新线路走：否则从网盘线路切到普通线路后仍会被当成网盘站拦下
-            pan = line.pan,
-            lines = lines.filterNot { it.name == line.name || it.name == lineName },
-        )
+        if (line.name == _vodRequest.lineName) {
+            LeanbackToastState.I.showToast("已经是当前线路")
+            return
+        }
+
+        if (line.episodes.none { VodPanPolicy.isPlayableEpisode(line.pan, it.url) }) {
+            LeanbackToastState.I.showToast("「${line.name.ifBlank { "该线路" }}」暂无可直接播放的剧集")
+            return
+        }
+
+        saveVodProgress(force = true)
+        lastVodFaultUrl = null
+        lastVodFaultAt = 0L
+        playVod(switchVodLineRequest(_vodRequest, line, retainCurrentLine = true))
     }
 
     /** 播完一集后按需切到指定集（0 延迟，不重新走详情页）；目标集有可续播进度时自动续播 */
@@ -1049,8 +1122,17 @@ class LeanbackMainContentState(
         pendingVodSeekMs = 0L
         if (position <= 0) return
 
-        videoPlayerState.seekTo(position)
-        log.i("点播断点续播：定位到 ${formatDuration(position)}")
+        // 换线路后新线路的总时长可能不同：位置超出结尾时夹到「结尾前 1 秒」，
+        // 避免一就绪就直接播完（时长未知时按原位置定位，交给播放器自行处理）
+        val duration = videoPlayerState.duration()
+        val target = if (duration > 0) {
+            position.coerceAtMost((duration - 1000).coerceAtLeast(0))
+        } else {
+            position
+        }
+
+        videoPlayerState.seekTo(target)
+        log.i("点播断点续播：定位到 ${formatDuration(target)}")
     }
 
     /**

@@ -389,6 +389,13 @@ object Constants {
     const val LIVE_AUTO_SWITCH_MAX_PER_WINDOW = 3
 
     /**
+     * 直播线路「刚失败」冷却时长（毫秒）
+     * 冷却期内该线路不参与自动选源、也不接受探活恢复分数，避免自动切源马上又选回刚失败的那条；
+     * 只影响自动选择，用户手动切线路不受限制。冷却表只在进程内保存，不落库。
+     */
+    const val LIVE_FAILED_COOLDOWN_MS = 1000L * 60 * 10 // 10 分钟
+
+    /**
      * 没有「更高分线路」时对当前线路的静默重连次数上限，超过即停止重试
      */
     const val LIVE_RECONNECT_MAX_WITHOUT_BETTER = 2

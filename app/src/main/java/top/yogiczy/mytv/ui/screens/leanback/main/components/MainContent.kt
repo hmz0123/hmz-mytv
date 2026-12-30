@@ -287,12 +287,8 @@ fun LeanbackMainContent(
                             mainContentState.vodSeekBy(-Constants.VOD_SEEK_STEP)
                             return@handleLeanbackKeyEvents
                         }
-                        if (mainContentState.currentIptv.urlList.size > 1) {
-                            mainContentState.changeCurrentIptv(
-                                iptv = mainContentState.currentIptv,
-                                urlIdx = mainContentState.currentIptvUrlIdx - 1,
-                            )
-                        }
+                        // 直播态：按健康分序切到上一条可用线路（跳过已沉底线路）
+                        mainContentState.changeCurrentIptvUrlByOrder(-1)
                     },
                     onRight = {
                         // 点播态：右键快进 10 秒（先停止长按连续快进再单步）
@@ -301,12 +297,8 @@ fun LeanbackMainContent(
                             mainContentState.vodSeekBy(Constants.VOD_SEEK_STEP)
                             return@handleLeanbackKeyEvents
                         }
-                        if (mainContentState.currentIptv.urlList.size > 1) {
-                            mainContentState.changeCurrentIptv(
-                                iptv = mainContentState.currentIptv,
-                                urlIdx = mainContentState.currentIptvUrlIdx + 1,
-                            )
-                        }
+                        // 直播态：按健康分序切到下一条可用线路（跳过已沉底线路）
+                        mainContentState.changeCurrentIptvUrlByOrder(1)
                     },
                     onLongLeft = {
                         // 点播态：长按左键连续快退（直播态长按左右无动作）
@@ -397,21 +389,12 @@ fun LeanbackMainContent(
                     },
                     onSwipeRight = {
                         if (mainContentState.isVodPlayback) return@handleLeanbackDragGestures
-                        if (mainContentState.currentIptv.urlList.size > 1) {
-                            mainContentState.changeCurrentIptv(
-                                iptv = mainContentState.currentIptv,
-                                urlIdx = mainContentState.currentIptvUrlIdx - 1,
-                            )
-                        }
+                        // 与左右键一致：按健康分序切到上一条可用线路
+                        mainContentState.changeCurrentIptvUrlByOrder(-1)
                     },
                     onSwipeLeft = {
                         if (mainContentState.isVodPlayback) return@handleLeanbackDragGestures
-                        if (mainContentState.currentIptv.urlList.size > 1) {
-                            mainContentState.changeCurrentIptv(
-                                iptv = mainContentState.currentIptv,
-                                urlIdx = mainContentState.currentIptvUrlIdx + 1,
-                            )
-                        }
+                        mainContentState.changeCurrentIptvUrlByOrder(1)
                     },
                 ),
         )
@@ -566,6 +549,8 @@ fun LeanbackMainContent(
                 onEpisodeSelect = { mainContentState.playVodEpisode(it) },
                 onRestart = { mainContentState.restartVodEpisode() },
                 onCycleSpeed = { mainContentState.cycleVodPlaybackSpeed() },
+                // 播放中主动换源：继承当前播放进度，并按集名对齐同一集
+                onLineSelect = { mainContentState.switchVodLine(it) },
                 speed = mainContentState.vodPlaybackSpeed,
                 onExitVod = { exitVodToOrigin() },
             )

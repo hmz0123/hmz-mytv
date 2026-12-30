@@ -35,6 +35,9 @@ object IptvHealthRepository {
     /** 内存分数镜像：主线程排序/读分只访问这里，避免主线程碰磁盘 */
     private val scoreCache = ConcurrentHashMap<String, Int>()
 
+    /** 「刚失败」冷却表：冷却期内不参与自动选源、也不接受探活恢复分数 */
+    private val failureCooldown = LiveFailureCooldown(Constants.LIVE_FAILED_COOLDOWN_MS)
+
     /** 写库串行化，避免同一条线路并发写入乱序 */
     private val writeMutex = Mutex()
 
@@ -89,6 +92,21 @@ object IptvHealthRepository {
     fun isSunk(url: String): Boolean = scoreOf(url) < Constants.LIVE_HEALTH_SINK_THRESHOLD
 
     /**
+     * 标记线路刚刚播放失败：冷却期内不参与自动选源（手动切线路不受限制）
+     */
+    fun markPlayFailed(url: String) = failureCooldown.markFailed(url)
+
+    /**
+     * 线路是否仍在「刚失败」冷却期（自动选源据此跳过，纯内存读取）
+     */
+    fun isCoolingDown(url: String): Boolean = failureCooldown.isCoolingDown(url)
+
+    /**
+     * 列表中仍在冷却期的线路数量：自动切源窗口上限按「未尝试线路数」放宽时使用
+     */
+    fun coolingDownCount(urlList: List<String>): Int = failureCooldown.coolingDownCount(urlList)
+
+    /**
      * 按健康分对线路下标排序（稳定排序，主线程可直接调用，只读内存）
      * 排序规则：未沉底（>=40 分）的线路排在前面，同组内按分数降序；低于 40 分的线路统一沉底
      */
@@ -100,8 +118,10 @@ object IptvHealthRepository {
 
     /**
      * 播放成功：恢复健康分（异步写库）
+     * 同时解除「刚失败」冷却：真正能播的线路应立刻重新参与自动选源
      */
     suspend fun recordPlaySuccess(url: String) {
+        failureCooldown.clear(url)
         updateScore(url, Constants.LIVE_HEALTH_RECOVER_STEP)
     }
 
@@ -118,10 +138,15 @@ object IptvHealthRepository {
     /**
      * 线路探活：并发探测（实际并发受 AppGlobal.networkSemaphore 限制为最多 6 路）
      * 通不过即扣分，探通恢复分数；单条线路异常只影响自己，绝不抛出
+     *
+     * 「刚失败」冷却期内的线路直接跳过：既不让探活把刚被播放判定失败的线路分数拉回，
+     * 也不重复扣分（播放表现比探活更可信），顺带省下这次请求的带宽。
      */
     suspend fun probe(urlList: List<String>, excludeUrl: String? = null) =
         withContext(Dispatchers.IO) {
-            val targets = urlList.filter { it.isNotBlank() && it != excludeUrl }.distinct()
+            val targets = urlList.filter {
+                it.isNotBlank() && it != excludeUrl && !failureCooldown.isCoolingDown(it)
+            }.distinct()
             if (targets.isEmpty()) return@withContext
 
             coroutineScope {
