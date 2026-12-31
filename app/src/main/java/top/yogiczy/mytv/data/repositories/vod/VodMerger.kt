@@ -224,13 +224,31 @@ object VodMerger {
         keyword: String,
         targetYear: String? = null,
         contentType: String? = null,
-    ): VodAggregatedItem? {
-        if (candidates.isEmpty()) return null
+    ): VodAggregatedItem? =
+        selectTargetCandidates(candidates, keyword, targetYear, contentType, limit = 1).firstOrNull()
+
+    /**
+     * 目标候选卡列表（纯函数，可单测）
+     *
+     * 首个元素即 [selectTargetCard] 的结果；其余按同优先级顺延，供「首卡降级时顺延再试」使用。
+     * 只要存在形态兼容的候选卡，就只在兼容卡里顺延（避免用同名剧集卡去凑数）；
+     * 完全没有兼容卡时才退回全部同名卡，保证「资源站只有剧集」时仍有兜底展示。
+     *
+     * @param limit 最多返回几张候选卡（首卡 + 顺延张数）
+     */
+    fun selectTargetCandidates(
+        candidates: List<VodAggregatedItem>,
+        keyword: String,
+        targetYear: String? = null,
+        contentType: String? = null,
+        limit: Int = 1,
+    ): List<VodAggregatedItem> {
+        if (candidates.isEmpty() || limit <= 0) return emptyList()
         val cleanKeyword = cleanName(keyword)
         val nameMatches = candidates.filter { cleanName(it.name) == cleanKeyword }.ifEmpty {
             candidates.filter { isTitleMatch(it.name, keyword) }
         }
-        if (nameMatches.isEmpty()) return null
+        if (nameMatches.isEmpty()) return emptyList()
 
         val year = cleanYear(targetYear.orEmpty())
         val trimmedType = contentType?.trim()
@@ -240,11 +258,22 @@ object VodMerger {
         fun explicitTarget(item: VodAggregatedItem): Boolean =
             trimmedType != null && trimmedType.isNotEmpty() && item.contentType == trimmedType
 
-        return nameMatches.firstOrNull { yearMatched(it) && formCompatible(it) && explicitTarget(it) }
-            ?: nameMatches.firstOrNull { yearMatched(it) && formCompatible(it) }
-            ?: nameMatches.firstOrNull { formCompatible(it) }
-            ?: nameMatches.firstOrNull { yearMatched(it) }
-            ?: nameMatches.minByOrNull { it.name.length }
+        val compatible = nameMatches.filter { formCompatible(it) }
+        val pool = compatible.ifEmpty { nameMatches }
+
+        // 稳定排序：同级保持到达顺序（sortedWith 为稳定排序）
+        val ordered = pool.sortedWith(
+            compareBy<VodAggregatedItem> { item ->
+                when {
+                    yearMatched(item) && formCompatible(item) && explicitTarget(item) -> 0
+                    yearMatched(item) && formCompatible(item) -> 1
+                    formCompatible(item) -> 2
+                    yearMatched(item) -> 3
+                    else -> 4
+                }
+            }.thenBy { it.name.length }
+        )
+        return ordered.take(limit)
     }
 
     /**

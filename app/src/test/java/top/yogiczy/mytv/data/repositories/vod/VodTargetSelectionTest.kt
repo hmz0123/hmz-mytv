@@ -1,6 +1,7 @@
 package top.yogiczy.mytv.data.repositories.vod
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -143,5 +144,53 @@ class VodTargetSelectionTest {
         )
         assertEquals(1, merged.size)
         assertEquals("剧集", merged[0].contentType)
+    }
+
+    @Test
+    fun `候选卡列表首个即目标卡 其余只在形态兼容卡里顺延`() {
+        val series = card("末代皇帝", "1987", "剧集", lines = 6)
+        val movie = card("末代皇帝", "1987", "电影")
+        val other = card("末代皇帝", "2010", "电影")
+
+        val candidates = VodMerger.selectTargetCandidates(
+            candidates = listOf(series, movie, other),
+            keyword = "末代皇帝",
+            targetYear = "1987",
+            contentType = "电影",
+            limit = 3,
+        )
+        // 首个仍是年份+形态双重匹配的电影卡；形态不兼容的剧集卡不进顺延名单
+        assertSame(movie, candidates.first())
+        assertFalse(candidates.contains(series))
+        assertTrue(candidates.contains(other))
+        assertEquals(2, candidates.size)
+    }
+
+    @Test
+    fun `没有任何形态兼容卡时顺延名单回退全部同名卡`() {
+        val series = card("末代皇帝", "1987", "剧集", lines = 6)
+        val other = card("末代皇帝", "2010", "剧集", lines = 3)
+
+        val candidates = VodMerger.selectTargetCandidates(
+            candidates = listOf(other, series),
+            keyword = "末代皇帝",
+            targetYear = "1987",
+            contentType = "电影",
+            limit = 2,
+        )
+        assertSame(series, candidates.first())
+        assertEquals(2, candidates.size)
+    }
+
+    @Test
+    fun `候选卡数量受limit限制`() {
+        val cards = listOf(
+            card("末代皇帝", "1987", "电影"),
+            card("末代皇帝", "1986", "电影"),
+            card("末代皇帝", "1985", "电影"),
+        )
+        assertEquals(1, VodMerger.selectTargetCandidates(cards, "末代皇帝", "1987", "电影", limit = 1).size)
+        assertEquals(2, VodMerger.selectTargetCandidates(cards, "末代皇帝", "1987", "电影", limit = 2).size)
+        assertTrue(VodMerger.selectTargetCandidates(cards, "末代皇帝", "1987", "电影", limit = 0).isEmpty())
     }
 }

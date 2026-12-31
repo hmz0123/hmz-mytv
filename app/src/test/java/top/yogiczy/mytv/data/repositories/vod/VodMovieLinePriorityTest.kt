@@ -101,6 +101,32 @@ class VodMovieLinePriorityTest {
     fun `空线路列表不抛异常`() {
         assertTrue(VodMovieLinePriority.sort(emptyList(), "电影").isEmpty())
     }
+
+    @Test
+    fun `电影目标全为剧集线路判为无效命中`() {
+        val lines = listOf(line("电视剧A", 28), line("电视剧B", 40))
+        assertFalse(VodMovieLinePriority.isEffectiveHit(lines, "电影"))
+        // 空结果同样不算命中
+        assertFalse(VodMovieLinePriority.isEffectiveHit(emptyList(), "电影"))
+    }
+
+    @Test
+    fun `电影目标含一条正片线路即判为有效命中`() {
+        val lines = listOf(line("电视剧A", 28), line("正片B", 1))
+        assertTrue(VodMovieLinePriority.isEffectiveHit(lines, "电影"))
+        // 2 集仍在正片上限内
+        assertTrue(VodMovieLinePriority.isEffectiveHit(listOf(line("正片D", 2)), "电影"))
+        // 3 集已超出正片上限
+        assertFalse(VodMovieLinePriority.isEffectiveHit(listOf(line("剧集E", 3)), "电影"))
+    }
+
+    @Test
+    fun `剧集与未知目标非空即视为有效命中`() {
+        val lines = listOf(line("正片B", 1))
+        assertTrue(VodMovieLinePriority.isEffectiveHit(lines, "剧集"))
+        assertTrue(VodMovieLinePriority.isEffectiveHit(lines, null))
+        assertFalse(VodMovieLinePriority.isEffectiveHit(emptyList(), null))
+    }
 }
 
 /**

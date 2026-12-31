@@ -52,4 +52,18 @@ object VodMovieLinePriority {
                 .thenBy { if (isMovie && it.episodes.size > MOVIE_EPISODE_MAX) 1 else 0 }
         )
     }
+
+    /**
+     * 有效命中质量闸门（纯函数，可单测）
+     *
+     * 用于缓存读写与详情页降级判定：
+     * - 电影目标：结果非空且至少一条线路集数 ≤ [MOVIE_EPISODE_MAX] 才算真正命中正片；
+     *   全为 >2 集的同名剧集属于「降级结果」，禁止写缓存、命中缓存时也要作废重搜。
+     * - 其它目标（剧集 / 未声明形态）：非空即视为有效命中，保持既有缓存行为。
+     */
+    fun isEffectiveHit(lines: List<VodPlayLine>, contentType: String?): Boolean {
+        if (lines.isEmpty()) return false
+        if (!isMovieTarget(contentType)) return true
+        return lines.any { it.episodes.size <= MOVIE_EPISODE_MAX }
+    }
 }

@@ -121,6 +121,9 @@ fun LeanbackVodDetailScreen(
     // 重新获取计数：自增即重跑加载协程（LaunchedEffect 的 key 变化会取消上一次加载）
     var reloadToken by remember(item.uniqueKey) { mutableIntStateOf(0) }
 
+    // 下一次加载是否强制清缓存（「重新获取」置 true）：降级剧集不写缓存，正片缓存也要强制略过
+    var forceRefreshNext by remember(item.uniqueKey) { mutableStateOf(false) }
+
     // 站点不可用汇总（按原因分类）：只做一行非侵入提示，明细交给「信息键」查看
     var siteSummary by remember(item.uniqueKey) {
         mutableStateOf<VodSiteUnavailableSummary?>(null)
@@ -177,6 +180,15 @@ fun LeanbackVodDetailScreen(
         loadError = ""
         loadElapsedSeconds = 0
         siteSummary = null
+        // 每次重拉都先清空上一轮的旧线路（尤其是「重新获取」要清掉兜底的同名剧集，避免误点播）
+        lineList = emptyList()
+        lineIndex = 0
+        openingInProgress = false
+        openingLineIndex = -1
+        openingEpisodeIndex = -1
+        // 强制刷新只作用于本轮：读取后立即复位，避免下一次普通加载也被强制清缓存
+        val forceRefresh = forceRefreshNext
+        forceRefreshNext = false
         val startedAt = System.currentTimeMillis()
 
         // 计时协程：每秒刷新「已等待 N 秒」，随本次加载结束自动取消
@@ -204,6 +216,7 @@ fun LeanbackVodDetailScreen(
                 keyword = item.name,
                 contentType = item.contentType,
                 targetYear = item.year,
+                forceRefresh = forceRefresh,
             ).collect { partial ->
                 if (partial.isNotEmpty() && !firstArrived) {
                     val preferredIndex = partial.indexOfFirst { line ->
@@ -529,7 +542,11 @@ fun LeanbackVodDetailScreen(
                             // 加载态：可聚焦的等待卡片 + 明确的耗时构成说明，确认键可直接重试
                             LeanbackVodLoadingCard(
                                 elapsedSeconds = loadElapsedSeconds,
-                                onRetry = { reloadToken++ },
+                                onRetry = {
+                                    // 加载卡片上的「重新获取」同样强制清当前缓存重搜
+                                    forceRefreshNext = true
+                                    reloadToken++
+                                },
                             )
                         } else {
                             Text(
@@ -582,11 +599,15 @@ fun LeanbackVodDetailScreen(
                         onSelect = onFavoriteToggle,
                         diagTag = KEY_DIAG_ACTION_BUTTON,
                     )
-                    // 加载中与无结果时都保留一个明确出口：点一次即重新聚合搜索并拉取分集
-                    if (loading || lineList.isEmpty()) {
+                    // 加载中、无结果与「电影目标只拿到同名剧集」三种状态都保留强制重拉出口：
+                    // 降级结果不入缓存，点一次即清当前缓存并重新聚合搜索与拉取分集
+                    if (loading || lineList.isEmpty() || onlySeriesLines) {
                         LeanbackActionButton(
-                            text = if (loading) "重新获取" else "重试",
-                            onSelect = { reloadToken++ },
+                            text = if (loading || onlySeriesLines) "重新获取" else "重试",
+                            onSelect = {
+                                forceRefreshNext = true
+                                reloadToken++
+                            },
                             diagTag = KEY_DIAG_ACTION_BUTTON,
                         )
                     }
