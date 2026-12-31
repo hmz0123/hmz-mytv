@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -35,6 +36,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.tv.foundation.lazy.grid.TvGridCells
@@ -115,6 +117,9 @@ fun LeanbackVodDetailScreen(
     var lineIndex by remember(item.uniqueKey) { mutableIntStateOf(0) }
     var loadError by remember(item.uniqueKey) { mutableStateOf("") }
 
+    // 豆瓣简介为空时的兜底简介：来自聚合搜索命中的目标卡片（零额外请求，见 getVodPlayLinesFlow）
+    var fallbackDescription by remember(item.uniqueKey) { mutableStateOf("") }
+
     // 加载已等待秒数：让「正在获取线路与分集…」变成有进度的加载态，而不是看起来卡死的静止文案
     var loadElapsedSeconds by remember(item.uniqueKey) { mutableIntStateOf(0) }
 
@@ -180,6 +185,7 @@ fun LeanbackVodDetailScreen(
         loadError = ""
         loadElapsedSeconds = 0
         siteSummary = null
+        fallbackDescription = ""
         // 每次重拉都先清空上一轮的旧线路（尤其是「重新获取」要清掉兜底的同名剧集，避免误点播）
         lineList = emptyList()
         lineIndex = 0
@@ -217,6 +223,18 @@ fun LeanbackVodDetailScreen(
                 contentType = item.contentType,
                 targetYear = item.year,
                 forceRefresh = forceRefresh,
+                // 仅当豆瓣简介为空时才把聚合搜索目标卡简介回传做兜底
+                onFallbackDescription = if (item.description.isBlank()) {
+                    { description ->
+                        coroutineScope.launch {
+                            if (fallbackDescription.isBlank() && description.isNotBlank()) {
+                                fallbackDescription = description.trim()
+                            }
+                        }
+                    }
+                } else {
+                    null
+                },
             ).collect { partial ->
                 if (partial.isNotEmpty() && !firstArrived) {
                     val preferredIndex = partial.indexOfFirst { line ->
@@ -398,19 +416,53 @@ fun LeanbackVodDetailScreen(
             ),
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(36.dp)) {
-            Box(
+            val displayDescription = item.description.ifBlank { fallbackDescription }
+            BoxWithConstraints(
                 modifier = Modifier
                     .width(300.dp)
-                    .aspectRatio(2f / 3f)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                    .fillMaxHeight(),
             ) {
-                LeanbackPosterImage(
-                    url = item.poster,
-                    contentDescription = item.name,
+                // 左栏按实际可用高度动态分配：海报占约 62%（保持 2:3 左对齐、宽不超过 300dp），
+                // 剩余高度全部留给简介，避免 1080p@2x 与 4K 不同 DPI 下底部被裁切
+                val posterHeight = maxHeight * 0.62f
+                val posterWidth = minOf(300.dp, posterHeight * 2f / 3f)
+                val descGap = 10.dp
+                val descLineHeight = with(LocalDensity.current) {
+                    MaterialTheme.typography.bodySmall.lineHeight.toDp()
+                }.coerceAtLeast(1.dp)
+                val descMaxLines = ((maxHeight - posterHeight - descGap) / descLineHeight)
+                    .toInt()
+                    .coerceIn(1, 8)
+
+                Column(
                     modifier = Modifier.fillMaxSize(),
-                    requestWidth = 300.dp,
-                )
+                    verticalArrangement = Arrangement.spacedBy(descGap),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(posterWidth)
+                            .aspectRatio(2f / 3f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant),
+                    ) {
+                        LeanbackPosterImage(
+                            url = item.poster,
+                            contentDescription = item.name,
+                            modifier = Modifier.fillMaxSize(),
+                            requestWidth = 300.dp,
+                        )
+                    }
+
+                    // 简介只做静态文本展示：不设 focusable、不引入滚动，遥控器方向键不会落入左栏
+                    Text(
+                        text = displayDescription.ifBlank { "暂无简介" },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = descMaxLines,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             }
 
             Column(
@@ -444,14 +496,6 @@ fun LeanbackVodDetailScreen(
                         )
                     }
                 }
-
-                Text(
-                    text = item.description.ifBlank { "暂无简介" },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                )
 
                 // 线路选择：同一部影片的不同来源/播放组，切换后分集列表随之切换
                 Row(

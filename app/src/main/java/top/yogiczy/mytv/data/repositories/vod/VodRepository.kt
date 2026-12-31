@@ -74,10 +74,11 @@ class VodRepository {
          */
         const val SAME_CARD_EXTEND_BATCH_SIZE = 2
 
-        /** 分集缓存条目：结果 + 写入时间戳，用于过期判定 */
+        /** 分集缓存条目：结果 + 写入时间戳 + 目标卡简介（供详情页兜底），用于过期判定 */
         private data class PlayLineCacheEntry(
             val lines: List<VodPlayLine>,
             val timestamp: Long,
+            val description: String = "",
         )
 
         /**
@@ -537,15 +538,23 @@ class VodRepository {
      * 单条线路失败/超时静默跳过，不影响已 emit 的线路；调用方取消（离开详情页）时 channelFlow 自动终止。
      *
      * @param forceRefresh 为 true 时跳过并移除当前影片缓存（详情页「重新获取」用），只影响当前 cacheKey
+     * @param onFallbackDescription 可选：命中目标聚合卡片时回传该卡片简介，供详情页在豆瓣简介为空时兜底；
+     *   复用本次聚合搜索结果，不产生额外网络请求，回调异常静默忽略
      */
     fun getVodPlayLinesFlow(
         keyword: String,
         contentType: String? = null,
         targetYear: String? = null,
         forceRefresh: Boolean = false,
+        onFallbackDescription: ((String) -> Unit)? = null,
     ): Flow<List<VodPlayLine>> = channelFlow {
         // 缓存读写、聚合搜索与详情解析全部切到 IO，详情页可在 Main 协程安全 collect
         withContext(Dispatchers.IO) {
+        fun notifyFallbackDescription(description: String) {
+            val text = description.trim()
+            if (text.isEmpty()) return
+            runCatching { onFallbackDescription?.invoke(text) }
+        }
         val searchKeyword = keyword.trim()
         if (searchKeyword.isBlank()) return@withContext
 
@@ -561,6 +570,7 @@ class VodRepository {
             playLineCache[cacheKey]?.let { entry ->
                 val fresh = System.currentTimeMillis() - entry.timestamp <= VOD_PLAY_LINE_CACHE_TTL_MS
                 if (fresh && VodMovieLinePriority.isEffectiveHit(entry.lines, contentType)) {
+                    notifyFallbackDescription(entry.description)
                     send(entry.lines)
                     return@withContext
                 }
@@ -584,6 +594,8 @@ class VodRepository {
             return@withContext
         }
         val target = candidateCards.first()
+        // 目标卡简介回传给详情页做豆瓣简介为空时的兜底（零额外请求）
+        notifyFallbackDescription(target.description)
 
         // 2. 逐条拉详情并流式 emit 累计快照；首卡降级时先同卡顺延、再换下一张候选卡（共享总预算）
         val result = mutableListOf<VodPlayLine>()
@@ -692,7 +704,11 @@ class VodRepository {
         // 否则下次进入详情页会秒出同名剧集（真机《末代皇帝》）
         if (VodMovieLinePriority.isEffectiveHit(finalLines, contentType)) {
             if (playLineCache.size >= VOD_PLAY_LINE_CACHE_SIZE) playLineCache.clear()
-            playLineCache[cacheKey] = PlayLineCacheEntry(finalLines, System.currentTimeMillis())
+            playLineCache[cacheKey] = PlayLineCacheEntry(
+                lines = finalLines,
+                timestamp = System.currentTimeMillis(),
+                description = target.description,
+            )
         } else if (finalLines.isNotEmpty()) {
             log.w(
                 "降级结果不入缓存：《${target.name}》$contentType/$year，" +
