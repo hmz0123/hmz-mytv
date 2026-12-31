@@ -6,6 +6,8 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -71,17 +73,26 @@ data class VodLineSpeed(
 object VodSpeedTester {
     private val log = Logger.create("VodSpeedTester")
 
-    /** 测速专用客户端：连接/读取/整体超时均严格为 3000ms */
+    /**
+     * 测速专用并发闸门：最多 [Constants.VOD_SPEED_TEST_CONCURRENCY] 条线路同时测速，
+     * 避免弱网下几十条线路同时抢带宽互相拖成假超时；仍然叠加全局 6 路网络闸门。
+     */
+    private val speedSemaphore = Semaphore(Constants.VOD_SPEED_TEST_CONCURRENCY.toInt())
+
+    /** 测速专用客户端：连接/读取超时严格 3000ms，整调用超时放宽到 5000ms（放行合法 302/稍大列表） */
     private val client by lazy {
         OkHttpClient.Builder()
             .connectTimeout(Constants.VOD_SPEED_TEST_TIMEOUT, TimeUnit.MILLISECONDS)
             .readTimeout(Constants.VOD_SPEED_TEST_TIMEOUT, TimeUnit.MILLISECONDS)
-            .callTimeout(Constants.VOD_SPEED_TEST_TIMEOUT, TimeUnit.MILLISECONDS)
+            .callTimeout(Constants.VOD_SPEED_TEST_CALL_TIMEOUT, TimeUnit.MILLISECONDS)
             .build()
     }
 
     /**
      * 单线路测速：完整兜底，任何失败都折算成带原因的状态返回，绝不向上抛异常
+     *
+     * 关键点：先拿到测速并发名额，**再**启动单条超时计时，
+     * 排队等待名额的时间不再计入单条预算（否则线路一多就成片假超时）。
      */
     suspend fun test(item: VodItem): VodLineSpeed = withContext(Dispatchers.IO) {
         // 测速前防御性清洗：隔离 $$$ 线路组与残留 $ 尾巴，避免拿脏地址发请求
@@ -90,39 +101,49 @@ object VodSpeedTester {
             return@withContext VodLineSpeed(item = item, status = VodLineStatus.NO_URL)
         }
 
-        try {
-            // 显式整体超时：m3u8 解析 + 分片采样都必须在这个预算内完成
-            withTimeout(Constants.VOD_SPEED_TEST_LINE_TIMEOUT) {
-                AppGlobal.networkSemaphore.withPermit {
-                    val targetUrl = if (playUrl.isM3u8()) {
-                        resolveFirstSegment(playUrl)
-                            ?: return@withPermit VodLineSpeed(
-                                item = item,
-                                status = VodLineStatus.UNPARSABLE,
-                            )
-                    } else {
-                        playUrl
-                    }
-
-                    val speed = measureSpeed(targetUrl)
-                        ?: return@withPermit VodLineSpeed(
-                            item = item,
-                            status = VodLineStatus.HTTP_ERROR,
-                        )
-
-                    VodLineSpeed(item = item, speedKb = speed, status = VodLineStatus.OK)
+        // 名额到手后才起算单条整体超时
+        speedSemaphore.withPermit {
+            try {
+                withTimeout(Constants.VOD_SPEED_TEST_LINE_TIMEOUT) {
+                    AppGlobal.networkSemaphore.withPermit { runOnce(item, playUrl) }
                 }
+            } catch (ex: TimeoutCancellationException) {
+                log.e("点播测速超时: ${item.playUrl}", ex)
+                VodLineSpeed(item = item, status = VodLineStatus.TIMEOUT)
+            } catch (ex: CancellationException) {
+                // 上层主动取消（离开界面等）必须继续向上传播，不能被吞成「测速失败」
+                throw ex
+            } catch (ex: Exception) {
+                log.e("点播测速失败: ${item.playUrl}", ex)
+                VodLineSpeed(item = item, status = VodLineStatus.FAILED)
             }
-        } catch (ex: TimeoutCancellationException) {
-            log.e("点播测速超时: ${item.playUrl}", ex)
-            VodLineSpeed(item = item, status = VodLineStatus.TIMEOUT)
-        } catch (ex: CancellationException) {
-            // 上层主动取消（离开界面等）必须继续向上传播，不能被吞成「测速失败」
-            throw ex
-        } catch (ex: Exception) {
-            log.e("点播测速失败: ${item.playUrl}", ex)
-            VodLineSpeed(item = item, status = VodLineStatus.FAILED)
         }
+    }
+
+    /**
+     * 单次尝试：解析首个分片（失败最多轻量重试 1 次）+ 采样（失败最多轻量重试 1 次）
+     * 重试只针对失败的步骤，间隔 [Constants.VOD_SPEED_TEST_RETRY_DELAY]，且计入单条总预算。
+     */
+    private suspend fun runOnce(item: VodItem, playUrl: String): VodLineSpeed {
+        val targetUrl = if (playUrl.isM3u8()) {
+            resolveFirstSegment(playUrl)
+                ?: run {
+                    delay(Constants.VOD_SPEED_TEST_RETRY_DELAY)
+                    resolveFirstSegment(playUrl)
+                }
+                ?: return VodLineSpeed(item = item, status = VodLineStatus.UNPARSABLE)
+        } else {
+            playUrl
+        }
+
+        val speed = measureSpeed(targetUrl)
+            ?: run {
+                delay(Constants.VOD_SPEED_TEST_RETRY_DELAY)
+                measureSpeed(targetUrl)
+            }
+            ?: return VodLineSpeed(item = item, status = VodLineStatus.HTTP_ERROR)
+
+        return VodLineSpeed(item = item, speedKb = speed, status = VodLineStatus.OK)
     }
 
     /**
@@ -208,9 +229,12 @@ object VodSpeedTester {
      * 对目标地址发起 Range 采样请求，读取约 512KB 数据并折算下载速率（KB/s）
      */
     private fun measureSpeed(url: String): Long? {
+        val warmupBytes = Constants.VOD_SPEED_TEST_WARMUP_BYTES
+        val measureBytes = Constants.VOD_SPEED_TEST_RANGE_BYTES
         val request = Request.Builder()
             .url(url)
-            .header("Range", "bytes=0-${Constants.VOD_SPEED_TEST_RANGE_BYTES}")
+            // 预热 + 正式采样一起请求，避免二次往返影响计时
+            .header("Range", "bytes=0-${warmupBytes + measureBytes}")
             .header("User-Agent", SP.videoPlayerUserAgent)
             .build()
 
@@ -219,26 +243,44 @@ object VodSpeedTester {
 
             val input = response.body?.byteStream() ?: return null
             val buffer = ByteArray(16 * 1024)
-            var total = 0L
-            val startNs = System.nanoTime()
 
             input.use {
-                while (total < Constants.VOD_SPEED_TEST_RANGE_BYTES) {
-                    val readSize = min(
-                        buffer.size.toLong(),
-                        Constants.VOD_SPEED_TEST_RANGE_BYTES - total,
-                    ).toInt()
-                    val read = it.read(buffer, 0, readSize)
+                // 预热：跳过 TCP 慢启动与首包波动，读到的字节直接抛弃，不计入速率
+                val readStartNs = System.nanoTime()
+                var warmed = 0L
+                while (warmed < warmupBytes) {
+                    val want = min(buffer.size.toLong(), warmupBytes - warmed).toInt()
+                    val read = it.read(buffer, 0, want)
+                    if (read <= 0) break
+                    warmed += read
+                }
+
+                // 小切片兜底：流在预热窗口内提前正常结束，用已读到的预热字节数与耗时直接折算速率，
+                // 不误判为 HTTP_ERROR
+                if (warmed < warmupBytes) {
+                    if (warmed <= 0) return null
+                    val elapsedMs = max(1L, (System.nanoTime() - readStartNs) / 1_000_000)
+                    return warmed * 1000L / 1024L / elapsedMs
+                }
+
+                // 正式采样：最多 512KB 且纯读取时长封顶 2000ms
+                var total = 0L
+                val startNs = System.nanoTime()
+                while (total < measureBytes) {
+                    val elapsedMs = (System.nanoTime() - startNs) / 1_000_000
+                    if (elapsedMs >= Constants.VOD_SPEED_TEST_MEASURE_WINDOW_MS) break
+                    val want = min(buffer.size.toLong(), measureBytes - total).toInt()
+                    val read = it.read(buffer, 0, want)
                     if (read <= 0) break
                     total += read
                 }
+
+                val elapsedMs = max(1L, (System.nanoTime() - startNs) / 1_000_000)
+                if (total <= 0) return null
+
+                // KB/s = 正式读取字节数 / 1024 / 正式读取纯耗时
+                return total * 1000L / 1024L / elapsedMs
             }
-
-            val elapsedMs = (System.nanoTime() - startNs) / 1_000_000
-            if (total <= 0) return null
-
-            // KB/s = 已读字节数 / 1024 / 已花秒数
-            return total * 1000L / 1024L / max(1L, elapsedMs)
         }
     }
 }

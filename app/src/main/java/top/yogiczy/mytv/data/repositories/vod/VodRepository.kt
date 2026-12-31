@@ -67,6 +67,12 @@ class VodRepository {
          */
         const val FALLBACK_CARD_LIMIT = 2
 
+        /**
+         * 同卡顺延补拉的每批并发条数：首轮未命中正片时，按每批 2 条小并发补拉剩余线路，
+         * 既缩短串行等待，又受全局网络闸门约束不致压垮弱网
+         */
+        const val SAME_CARD_EXTEND_BATCH_SIZE = 2
+
         /** 分集缓存条目：结果 + 写入时间戳，用于过期判定 */
         private data class PlayLineCacheEntry(
             val lines: List<VodPlayLine>,
@@ -578,58 +584,95 @@ class VodRepository {
         }
         val target = candidateCards.first()
 
-        // 2. 逐条拉详情并流式 emit 累计快照；首卡降级时顺延下一张候选卡（共享总预算）
+        // 2. 逐条拉详情并流式 emit 累计快照；首卡降级时先同卡顺延、再换下一张候选卡（共享总预算）
         val result = mutableListOf<VodPlayLine>()
         val startedAt = System.currentTimeMillis()
+        val budgetMs = Constants.VOD_DETAIL_TOTAL_BUDGET
+        fun budgetLeft(): Long = budgetMs - (System.currentTimeMillis() - startedAt)
         var triedCards = 0
+        var triedLines = 0
         for ((cardIndex, card) in candidateCards.withIndex()) {
             if (cardIndex > 0) {
                 // 已经捞到正片就不再顺延，保持正常路径零额外耗时
                 if (VodMovieLinePriority.isEffectiveHit(result, contentType)) break
                 // 顺延只吃剩余总预算，不无限等待
-                if (System.currentTimeMillis() - startedAt >= Constants.VOD_SEARCH_TOTAL_TIMEOUT) break
+                if (budgetLeft() <= 0) break
                 log.i("首张目标卡未命中正片，顺延候选卡：${card.name}（${card.year}/${card.contentType}）")
             }
             triedCards++
 
-            val sourceLines = card.lines.take(Constants.VOD_DETAIL_MAX_LINE)
-            coroutineScope {
-                sourceLines.forEach { line ->
-                    val detail = async {
-                        runCatching {
-                            withTimeoutOrNull(Constants.VOD_DETAIL_TIMEOUT) {
-                                getVodDetail(line)
-                            }
-                        }.getOrNull()
-                    }.await()
+            // 截断前先按目标形态/年份预排序：正片/≤2 集源排最前、剧集信号排后、异年沉底，
+            // 避免「正片源排在第 N 条之后被 take 截断」（真机《末代皇帝》）
+            val sortedLines = VodMerger.sortLinesForTarget(card.lines, year, contentType)
+            val firstRound = Constants.VOD_DETAIL_MAX_LINE
+            val cardCap = minOf(sortedLines.size, Constants.VOD_DETAIL_MAX_LINE_TOTAL)
 
-                    // 一条来源线路可能解析出多个播放组（苹果CMS from / spider flag），逐个展平并入
-                    detail?.lines.orEmpty()
-                        .filter { it.episodes.isNotEmpty() }
-                        .forEach { playLine ->
-                            result.add(
-                                VodPlayLine(
-                                    name = listOf(
-                                        line.apiName.ifBlank { line.apiUrl },
-                                        playLine.name,
-                                    ).filter { it.isNotBlank() }.joinToString(" · "),
-                                    episodes = playLine.episodes,
-                                    // 年份来自来源条目本身：目标年份优先排序靠它区分同名异年线路
-                                    year = VodMerger.cleanYear(line.year),
-                                    pan = line.pan,
-                                )
-                            )
-                        }
+            // 单条线路拉取：按剩余总预算裁剪单条超时（严格封顶总预算），失败/超时静默跳过
+            suspend fun fetchLine(line: VodItem): List<VodPlayLine> {
+                val remaining = budgetLeft()
+                if (remaining <= 0) return emptyList()
+                val detail = runCatching {
+                    withTimeoutOrNull(minOf(Constants.VOD_DETAIL_TIMEOUT, remaining)) {
+                        getVodDetail(line)
+                    }
+                }.getOrNull()
 
-                    // 每完成一条线路，就把当前累计结果发出去，让详情页「先到先播」
-                    // 按「目标年份 + 电影正片」重排：同名异年/多集电视剧降权但不删除（见 VodMovieLinePriority）
-                    send(VodMovieLinePriority.sort(result.toList(), contentType, year))
+                // 一条来源线路可能解析出多个播放组（苹果CMS from / spider flag），逐个展平并入
+                return detail?.lines.orEmpty()
+                    .filter { it.episodes.isNotEmpty() }
+                    .map { playLine ->
+                        VodPlayLine(
+                            name = listOf(
+                                line.apiName.ifBlank { line.apiUrl },
+                                playLine.name,
+                            ).filter { it.isNotBlank() }.joinToString(" · "),
+                            episodes = playLine.episodes,
+                            // 年份来自来源条目本身：目标年份优先排序靠它区分同名异年线路
+                            year = VodMerger.cleanYear(line.year),
+                            pan = line.pan,
+                        )
+                    }
+            }
+
+            // 首轮：最多 8 条串行逐条拉取并流式 emit（保持既有「先到先播」行为）
+            var index = 0
+            val firstEnd = minOf(firstRound, cardCap)
+            while (index < firstEnd) {
+                if (budgetLeft() <= 0) {
+                    log.i("详情总预算用尽，停止拉取（已尝试 $triedLines 条线路 / $triedCards 张卡）")
+                    break
                 }
+                val line = sortedLines[index]
+                index++
+                triedLines++
+                result.addAll(fetchLine(line))
+                // 每完成一条线路，就把当前累计结果发出去，让详情页「先到先播」
+                // 按「目标年份 + 电影正片」重排：同名异年/多集电视剧降权但不删除（见 VodMovieLinePriority）
+                send(VodMovieLinePriority.sort(result.toList(), contentType, year))
+            }
+
+            // 同卡顺延：首轮未命中正片时，对 drop(8) 至总上限 14 条按每批 2 条并发补拉，捞到正片即停
+            while (index >= firstEnd && index < cardCap &&
+                !VodMovieLinePriority.isEffectiveHit(result, contentType)
+            ) {
+                if (budgetLeft() <= 0) {
+                    log.i("详情总预算用尽，停止顺延（已尝试 $triedLines 条线路 / $triedCards 张卡）")
+                    break
+                }
+                val batchEnd = minOf(index + SAME_CARD_EXTEND_BATCH_SIZE, cardCap)
+                val batch = sortedLines.subList(index, batchEnd)
+                index = batchEnd
+                triedLines += batch.size
+                val fetched = coroutineScope {
+                    batch.map { line -> async { fetchLine(line) } }.awaitAll()
+                }
+                fetched.forEach { result.addAll(it) }
+                send(VodMovieLinePriority.sort(result.toList(), contentType, year))
             }
         }
 
         val finalLines = VodMovieLinePriority.sort(result.toList(), contentType, year)
-        log.i("分集解析完成：《${target.name}》${result.size} 条线路（尝试候选卡 $triedCards 张）")
+        log.i("分集解析完成：《${target.name}》${result.size} 条线路（尝试候选卡 $triedCards 张 / 线路 $triedLines 条）")
         // 质量闸门：只有真正命中目标形态才写缓存；降级结果（电影目标下全为剧集）绝不写入，
         // 否则下次进入详情页会秒出同名剧集（真机《末代皇帝》）
         if (VodMovieLinePriority.isEffectiveHit(finalLines, contentType)) {

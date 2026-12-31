@@ -332,6 +332,44 @@ object VodMerger {
     fun sortLinesForDisplay(lines: List<VodItem>, targetYear: String? = null): List<VodItem> =
         lines.sortedWith(compareBy { lineDisplayRank(it, targetYear) })
 
+    /**
+     * 详情页拉取分集前的线路预排序（纯函数，可单测）
+     *
+     * 背景：同一张聚合卡片里线路按源到达顺序排列，`take(N)` 截断时正片源可能排在第 N 条之后，
+     * 详情页就永远拉不到正片（真机《末代皇帝》）。这里在截断前先按目标形态/年份预排序：
+     * - 电影目标：remarks 含正片/电影信号或集数 ≤2 的源排最前，剧集信号排后，异年沉底；
+     * - 非电影目标沿用 [sortLinesForDisplay] 口径；
+     * - 稳定排序，同级保持源到达顺序。
+     */
+    fun sortLinesForTarget(
+        lines: List<VodItem>,
+        targetYear: String? = null,
+        contentType: String? = null,
+    ): List<VodItem> {
+        if (lines.isEmpty()) return lines
+        if (contentType?.trim() != "电影") return sortLinesForDisplay(lines, targetYear)
+
+        val target = cleanYear(targetYear.orEmpty())
+        fun rank(item: VodItem): Int {
+            val year = cleanYear(item.year)
+            val yearMismatch = target.isNotEmpty() && year.isNotEmpty() && year != target
+            if (yearMismatch) return 4
+
+            // 先按集数判定形态：1~2 集或明确电影介质即视为电影正片；
+            // 仅 >2 集或「无集数但命中剧集信号」才视为剧集，避免「全1集」被剧集正则误判沉底
+            val epCount = episodeCountOf(item.remarks)
+            val form = formOf(item)
+            val isMovieFeature = epCount in 1..2 || form == VodForm.MOVIE
+            val isSeries = epCount > 2 || (epCount == 0 && form == VodForm.SERIES)
+            return when {
+                isMovieFeature && !isSeries -> if (target.isNotEmpty() && year == target) 0 else 1
+                isSeries -> 3
+                else -> 2
+            }
+        }
+        return lines.sortedWith(compareBy { rank(it) })
+    }
+
     /** 线路去重 key（与 VodMerger.merge 及搜索页线路列表一致） */
     fun lineKeyOf(item: VodItem): String = "${item.apiUrl}|${item.apiName}|${item.vodId}|${item.playUrl}"
 

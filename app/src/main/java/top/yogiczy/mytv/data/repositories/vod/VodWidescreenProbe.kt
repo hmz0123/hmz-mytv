@@ -26,6 +26,9 @@ object VodWidescreenProbe {
 
     private val log = Logger.create("VodWidescreenProbe")
 
+    /** 画幅探测超时：独立固定 7 秒，不与测速放宽后的单条超时耦合，保持播放器链路耗时不变 */
+    private const val PROBE_TIMEOUT_MS = 7_000L
+
     /** 探测专用客户端：超时与点播测速对齐（严格 3000ms） */
     private val client by lazy {
         OkHttpClient.Builder()
@@ -45,7 +48,7 @@ object VodWidescreenProbe {
 
         return withContext(Dispatchers.IO) {
             runCatching {
-                withTimeoutOrNull(Constants.VOD_SPEED_TEST_LINE_TIMEOUT) {
+                withTimeoutOrNull(PROBE_TIMEOUT_MS) {
                     AppGlobal.networkSemaphore.withPermit {
                         val request = Request.Builder()
                             .url(url)

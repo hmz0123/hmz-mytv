@@ -196,9 +196,41 @@ object Constants {
     const val VOD_TVBOX_MAX_API = 60
 
     /**
-     * 点播测速单次请求超时（毫秒），规范要求严格 3000ms
+     * 点播测速单次请求超时（毫秒），规范要求严格 3000ms（连接 / 读取）
      */
     const val VOD_SPEED_TEST_TIMEOUT = 3000L
+
+    /**
+     * 点播测速单次调用整体超时（毫秒）：放宽到 5000ms，
+     * 避免合法 302 跳转或稍大的 m3u8 列表在 3000ms 内被整调用误杀
+     */
+    const val VOD_SPEED_TEST_CALL_TIMEOUT = 5000L
+
+    /**
+     * 点播测速预热字节数：先读这么多并直接抛弃，跳过 TCP 慢启动与首包波动，不计入速率
+     */
+    const val VOD_SPEED_TEST_WARMUP_BYTES = 65536L
+
+    /**
+     * 点播测速正式读取时长封顶（毫秒）：正式采样最多 2 秒，按「正式读取字节 / 正式读取纯耗时」折算速率
+     */
+    const val VOD_SPEED_TEST_MEASURE_WINDOW_MS = 2000L
+
+    /**
+     * 点播测速单条线路整体超时（毫秒）：拿到测速并发名额之后才起算，
+     * 含 m3u8 解析 + 分片采样 + 最多 1 次轻量重试；排队等待不计入预算
+     */
+    const val VOD_SPEED_TEST_LINE_TIMEOUT = 1000L * 9
+
+    /**
+     * 点播测速专用并发上限：最多 3 条线路同时测速，避免弱网下互相抢占带宽造成假超时
+     */
+    const val VOD_SPEED_TEST_CONCURRENCY = 3
+
+    /**
+     * 点播测速失败步骤的轻量重试间隔（毫秒）：每条线路最多重试 1 次
+     */
+    const val VOD_SPEED_TEST_RETRY_DELAY = 250L
 
     /**
      * 实验性 spider 包（jar/dex）大小上限：超过即放弃加载，避免低内存设备被大包拖垮
@@ -261,10 +293,21 @@ object Constants {
     const val VOD_DETAIL_TIMEOUT = 8000L
 
     /**
-     * 点播详情最多拉取分集的线路数量
+     * 点播详情首轮最多拉取分集的线路数量（按目标形态/年份预排序后取前 N 条）
      * 线路过多时只取前几条，避免一次打开详情页发几十个请求
      */
-    const val VOD_DETAIL_MAX_LINE = 6
+    const val VOD_DETAIL_MAX_LINE = 8
+
+    /**
+     * 点播详情同一张聚合卡片的总尝试线路上限
+     * 首轮 [VOD_DETAIL_MAX_LINE] 条仍无正片时，在同卡内顺延补拉，累计不超过该上限
+     */
+    const val VOD_DETAIL_MAX_LINE_TOTAL = 14
+
+    /**
+     * 点播详情整体时间预算（毫秒）：拉线路详情前逐条检查剩余预算，超预算立即安全收尾
+     */
+    const val VOD_DETAIL_TOTAL_BUDGET = 1000L * 20
 
     /**
      * 点播快进/快退步长（毫秒）
@@ -310,13 +353,6 @@ object Constants {
      * 点播断点续播：距离结尾不足该值视为已看完，不再续播（毫秒）
      */
     const val VOD_RESUME_TAIL_MARGIN = 30_000L
-
-    /**
-     * 单条线路测速的整体超时（毫秒）
-     * 一条线路最多两次请求（m3u8 列表 + ts 分片），每次严格 3000ms，这里再加余量兜底，
-     * 保证任何一条线路都能在有限时间内给出「成功/超时」结论，不会让整批测速挂死
-     */
-    const val VOD_SPEED_TEST_LINE_TIMEOUT = 1000L * 7
 
     /**
      * 点播宽屏优选：切到备用线路后等待首帧尺寸的超时（毫秒）
