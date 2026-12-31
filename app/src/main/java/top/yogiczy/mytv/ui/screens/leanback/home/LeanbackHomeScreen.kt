@@ -48,8 +48,10 @@ import androidx.tv.foundation.lazy.list.TvLazyRow
 import androidx.tv.foundation.lazy.list.itemsIndexed
 import top.yogiczy.mytv.data.entities.VodPlaybackRequest
 import top.yogiczy.mytv.data.entities.VodPosterItem
+import top.yogiczy.mytv.data.entities.VodAggregatedItem
 import top.yogiczy.mytv.data.repositories.douban.DoubanChartCategory
 import top.yogiczy.mytv.data.repositories.vod.VodHistoryResumePlanner
+import top.yogiczy.mytv.data.repositories.vod.VodLineSpeed
 import top.yogiczy.mytv.data.repositories.vod.VodLocalRecordRepository
 import top.yogiczy.mytv.ui.rememberLeanbackChildPadding
 import top.yogiczy.mytv.ui.screens.leanback.home.components.LeanbackPosterWall
@@ -87,6 +89,36 @@ class LeanbackHomeNavState {
 
     /** 搜索页的来源详情页：返回键回到该详情页，而不是海报墙 */
     var searchFromDetail by mutableStateOf<VodPosterItem?>(null)
+
+    /** 搜索线路视图会话：播放返回时据此还原测速线路列表与焦点 */
+    val searchLineSession = LeanbackVodSearchLineSession()
+}
+
+/**
+ * 搜索线路视图会话（进程内内存态）
+ *
+ * 点线路起播切到播放器时，首页整棵组件树会被移除，搜索页里的 remember 状态随之销毁；
+ * 这里把「选中影片 + 含测速结果的线路列表 + 最后点击的线路 key」提升到导航层，
+ * 播放返回（含失败返回）后据此直接还原线路视图并精确回焦，不再触发自动重搜。
+ */
+class LeanbackVodSearchLineSession {
+    /** 还原线路视图时使用的关键词（与本次搜索一致，用于跳过一次自动重搜） */
+    var keyword by mutableStateOf("")
+
+    /** 线路视图 key（稳定海报 key） */
+    var lineViewKey by mutableStateOf<String?>(null)
+
+    /** 选中的影片（含全部线路） */
+    var selectedItem by mutableStateOf<VodAggregatedItem?>(null)
+
+    /** 含测速结果的线路列表（按速率降序，进程内直接引用） */
+    var lineList by mutableStateOf<List<VodLineSpeed>>(emptyList())
+
+    /** 最后点击播放的线路 key：返回后焦点精确落回这条线路 */
+    var focusedLineKey by mutableStateOf<String?>(null)
+
+    /** 是否需要在下次进入搜索页时还原线路视图 */
+    var restoreRequested by mutableStateOf(false)
 }
 
 /**
@@ -301,6 +333,8 @@ fun LeanbackHomeScreen(
                                 extraTitles = localTitleList,
                                 // 线路确认键直接播放：搜索页已按片名（含无直链时补拉的详情）组装好播放请求
                                 onPlayVod = { request -> onPlayVod(request) },
+                                // 播放返回（含失败返回）后据此还原线路视图与焦点
+                                lineSession = navState.searchLineSession,
                             )
 
                             LeanbackHomeRoute.FAVORITE -> LeanbackVodRecordScreen(

@@ -58,18 +58,22 @@ import androidx.tv.foundation.lazy.grid.TvLazyVerticalGrid
 import androidx.tv.foundation.lazy.grid.itemsIndexed
 import androidx.tv.foundation.lazy.grid.rememberTvLazyGridState
 import androidx.tv.foundation.lazy.list.TvLazyColumn
+import androidx.tv.foundation.lazy.list.TvLazyListState
 import androidx.tv.foundation.lazy.list.TvLazyRow
 import androidx.tv.foundation.lazy.list.itemsIndexed
+import androidx.tv.foundation.lazy.list.rememberTvLazyListState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import top.yogiczy.mytv.data.entities.VodAggregatedItem
 import top.yogiczy.mytv.data.entities.VodItem
 import top.yogiczy.mytv.data.entities.VodPlaybackRequest
+import top.yogiczy.mytv.data.entities.VodPlayLine
 import top.yogiczy.mytv.data.entities.VodPosterItem
 import top.yogiczy.mytv.data.repositories.vod.VodLineSpeed
 import top.yogiczy.mytv.data.repositories.vod.VodLineStatus
@@ -88,14 +92,21 @@ import top.yogiczy.mytv.ui.theme.leanbackFocusOutline
 import top.yogiczy.mytv.ui.theme.leanbackFocusedContentColor
 import top.yogiczy.mytv.ui.screens.leanback.components.LeanbackPosterCard
 import top.yogiczy.mytv.ui.screens.leanback.components.LeanbackPosterImage
+import top.yogiczy.mytv.ui.screens.leanback.home.LeanbackVodSearchLineSession
 import top.yogiczy.mytv.ui.screens.leanback.home.components.POSTER_WALL_COLUMNS
 import top.yogiczy.mytv.ui.screens.leanback.main.components.LeanbackBackInterceptor
+import top.yogiczy.mytv.ui.screens.leanback.toast.LeanbackToastProperty
 import top.yogiczy.mytv.ui.screens.leanback.toast.LeanbackToastState
 import top.yogiczy.mytv.ui.utils.handleLeanbackKeyEvents
 
 /** 线路去重 key：与 VodMerger 归并阶段的去重口径保持一致 */
 private fun vodLineKey(item: VodItem): String =
     "${item.apiUrl}|${item.apiName}|${item.vodId}|${item.playUrl}"
+
+/** 判断某条播放组是否对应当前点击的线路（按来源名 / 接口地址匹配，与一次性解析口径一致） */
+private fun matchesLine(playLine: VodPlayLine, item: VodItem): Boolean =
+    playLine.name.contains(item.apiName, ignoreCase = true) ||
+            playLine.name.contains(item.apiUrl, ignoreCase = true)
 
 /** 纯字母/数字关键词：采集站只按中文片名检索，这类输入需要联想引导 */
 private fun String.isLatinInput(): Boolean =
@@ -171,6 +182,7 @@ fun LeanbackVodSearchScreen(
     initialKeyword: String = "",
     extraTitles: List<String> = emptyList(),
     onPlayVod: ((VodPlaybackRequest) -> Unit)? = null,
+    lineSession: LeanbackVodSearchLineSession? = null,
 ) {
     val childPadding = rememberLeanbackChildPadding()
     val coroutineScope = rememberCoroutineScope()
@@ -192,6 +204,12 @@ fun LeanbackVodSearchScreen(
     // 非空表示处于「全宽线路视图」；值即来源海报的稳定 key，返回时据此精确还原焦点
     var lineViewKey by remember { mutableStateOf<String?>(null) }
     var restorePosterKey by remember { mutableStateOf<String?>(null) }
+    // 播放返回后要还原的线路焦点 key（由导航层会话下发，只在本次还原时用一次）
+    var restoreLineFocusKey by remember { mutableStateOf<String?>(null) }
+    // 会话还原标记：为 true 时跳过「带片名自动重搜」
+    var sessionRestored by remember { mutableStateOf(false) }
+    // 线路条目焦点锚点（按线路 key 建立，用于返回后把焦点精确还给刚才点击的那条线路）
+    val lineFocusRequesters = remember { mutableMapOf<String, FocusRequester>() }
 
     // 搜索历史与「收藏 + 观看历史」片名：SP/JSON 读取统一在 IO 线程，避免主线程解析
     var historyList by remember { mutableStateOf(emptyList<String>()) }
@@ -214,6 +232,8 @@ fun LeanbackVodSearchScreen(
     val lineViewTestAllFocusRequester = remember { FocusRequester() }
     // 海报网格状态提到视图切换之外：海报墙 ↔ 线路视图来回切换时滚动位置不丢
     val gridState = rememberTvLazyGridState()
+    // 线路列表状态：播放返回还原后按 key 滚动到目标行再回焦
+    val lineListState = rememberTvLazyListState()
     var focusResultList by remember { mutableStateOf(false) }
     var focusLineList by remember { mutableStateOf(false) }
 
@@ -272,9 +292,57 @@ fun LeanbackVodSearchScreen(
         restorePosterKey = key
     }
 
-    // 进入线路视图的首次自动聚焦：只在视图切换时触发一次，不与后续显式导航抢焦点
+    // 进入线路视图的首次自动聚焦：只在视图切换时触发一次，不与后续显式导航抢焦点；
+    // 会话还原时不抢首条焦点，由下方 restoreLineFocusKey 效果负责精确回焦
     LaunchedEffect(lineViewKey) {
-        if (lineViewKey != null) requestFocusWithRetry(firstLineFocusRequester)
+        if (lineViewKey != null && restoreLineFocusKey == null) {
+            requestFocusWithRetry(firstLineFocusRequester)
+        }
+    }
+
+    // 播放返回还原：导航层标记 restoreRequested 时，用持久化会话直接重建线路视图并跳过自动重搜
+    LaunchedEffect(Unit) {
+        val session = lineSession ?: return@LaunchedEffect
+        if (!session.restoreRequested) return@LaunchedEffect
+        val restored = session.selectedItem
+        session.restoreRequested = false
+        if (restored != null && session.lineViewKey != null) {
+            sessionRestored = true
+            searchStarted = true
+            keyword = session.keyword.ifBlank { keyword }
+            selectedItem = restored
+            lineList = session.lineList
+            lineViewKey = session.lineViewKey
+            restoreLineFocusKey = session.focusedLineKey
+        }
+    }
+
+    // 把线路视图会话同步回导航层：起播切到播放器、首页销毁后据此还原
+    LaunchedEffect(lineViewKey, selectedItem, lineList) {
+        val session = lineSession ?: return@LaunchedEffect
+        if (lineViewKey != null) {
+            session.keyword = keyword
+            session.lineViewKey = lineViewKey
+            session.selectedItem = selectedItem
+            session.lineList = lineList
+        } else {
+            // 正常退出线路视图（返回海报墙 / 清空 / 重新搜索）时清除还原标记，避免下次误还原
+            session.restoreRequested = false
+        }
+    }
+
+    // 播放返回：把焦点精确还给「刚才点击播放的那条线路」，方便直接按向下键选下一条
+    LaunchedEffect(restoreLineFocusKey, lineList) {
+        val key = restoreLineFocusKey ?: return@LaunchedEffect
+        if (lineList.isEmpty()) return@LaunchedEffect
+        val index = lineList.indexOfFirst { vodLineKey(it.item) == key }.let { if (it >= 0) it else 0 }
+        // 先滚到目标行，确保懒列表把该行挂载出来，再请求焦点
+        runCatching { lineListState.scrollToItem(index) }
+        val targetKey = vodLineKey(lineList[index].item)
+        val target = if (index == 0) firstLineFocusRequester
+        else lineFocusRequesters.getOrPut(targetKey) { FocusRequester() }
+        requestFocusWithRetry(target)
+        restoreLineFocusKey = null
     }
 
     // 严格返回键层级：线路视图下由子界面优先消费返回键，海报墙视图才走页面级返回
@@ -553,6 +621,8 @@ fun LeanbackVodSearchScreen(
     // 从豆瓣详情页跳转进来时带着片名：进入即用该片名自动搜索，不再要求用户再按一次「搜索」
     var autoSearchedKeyword by remember { mutableStateOf("") }
     LaunchedEffect(initialKeyword) {
+        // 会话还原线路视图时跳过自动重搜，避免把已还原的测速结果重新拉一遍
+        if (sessionRestored) return@LaunchedEffect
         val preset = initialKeyword.trim()
         if (preset.isEmpty() || preset == autoSearchedKeyword) return@LaunchedEffect
         autoSearchedKeyword = preset
@@ -610,6 +680,15 @@ fun LeanbackVodSearchScreen(
      * 该拉取命中详情页的 30 分钟进程内缓存，同一部片重复播放不会重复请求；
      * 流式实现「首条线路到达即返回」，不会让用户干等全部线路拉完。
      */
+    /**
+     * 播放一条线路
+     *
+     * 搜索接口返回的条目常常不带直链（苹果CMS 的 ac=videolist 多数站点不给 vod_play_url），
+     * 直接拿 playUrl 去起播就会表现成「搜得到、但每条线路都不可播放」。
+     * 因此这里改用流式 [VodRepository.getVodPlayLinesFlow]，一旦匹配到当前点击线路的播放组
+     * 就立即起播（不再等其余慢线路）；当前线路自带直链时直接起播；预算内未匹配到则明确超时，
+     * 不擅自用其它线路顶替，让用户留在测速列表里手动换下一条。
+     */
     fun playLine(line: VodLineSpeed) {
         val playVod = onPlayVod
         if (playVod == null) {
@@ -620,74 +699,91 @@ fun LeanbackVodSearchScreen(
 
         val item = line.item
         val lineLabel = item.apiName.ifBlank { "该线路" }
-        val sanitizedDirectUrl = sanitizePlayUrl(item.playUrl)
+        val directUrl = sanitizePlayUrl(item.playUrl)
+
         playingLine = true
         loadingLineKey = vodLineKey(item)
-        // 即时反馈：确认键按下立刻告知「正在解析」，避免长时间无变化看起来像卡死
-        LeanbackToastState.I.showToast("正在解析线路：$lineLabel…")
+
+        // 播放返回后要还原到「刚才点击播放的这条线路」：点下即快照当前会话
+        lineSession?.let {
+            it.keyword = keyword
+            it.lineViewKey = lineViewKey
+            it.selectedItem = selectedItem
+            it.lineList = lineList
+            it.focusedLineKey = vodLineKey(item)
+        }
+
+        // 持久解析提示：固定 id 每秒原地刷新，贯穿整个解析直到起播/失败/超时才被结果 Toast 替换
+        val loadingToastId = "vod-line-loading"
+        val loadingDuration = LeanbackToastProperty.Duration.Custom(
+            (Constants.VOD_SEARCH_TOTAL_TIMEOUT + 1500L).toInt()
+        )
+        LeanbackToastState.I.showToast("正在解析线路：$lineLabel · 已等待 0 秒", loadingDuration, loadingToastId)
+
         coroutineScope.launch {
-            try {
-                // 拉齐该片全部线路（含分集），命中缓存时无网络请求；单条线路失败静默跳过。
-                // 网络解析强制 8 秒超时，超时必须复位状态并给出明确原因，不能一直挂在「解析中」
-                val fetchedLines = withTimeoutOrNull(Constants.VOD_DETAIL_TIMEOUT) {
-                    runCatching { vodRepository.getVodPlayLines(item.name) }.getOrDefault(emptyList())
-                }
-                if (fetchedLines == null) {
-                    if (sanitizedDirectUrl.isNotBlank()) {
-                        // 超时但当前线路自带直链：不让用户白等，直接用直链起播
-                        LeanbackToastState.I.showToast("解析线路超时，改用当前线路直链播放")
-                        playVod(
-                            VodPlaybackRequest(
-                                vodKey = VodPosterItem(name = item.name, year = item.year).uniqueKey,
-                                title = item.name,
-                                lineName = item.apiName,
-                                playUrl = sanitizedDirectUrl,
-                                episodes = emptyList(),
-                                episodeIndex = 0,
-                                lines = emptyList(),
-                                pan = item.pan,
-                            )
-                        )
-                    } else {
-                        LeanbackToastState.I.showToast(
-                            "解析线路超时（${Constants.VOD_DETAIL_TIMEOUT / 1000} 秒），已恢复，可按确定重试或换一条线路"
-                        )
-                    }
-                    return@launch
-                }
-                val allLines = fetchedLines
-
-                // 当前这条线路：优先用直链，否则在拉到的线路里按来源名匹配出对应分集
-                val matchedLine = allLines.firstOrNull { playLine ->
-                    playLine.name.contains(item.apiName, ignoreCase = true) ||
-                            playLine.name.contains(item.apiUrl, ignoreCase = true)
-                }
-                val episodes = matchedLine?.episodes.orEmpty()
-                // 起播前防御性清洗，杜绝 $$$ 线路组粘连的脏 URL 进入播放器
-                val playUrl = sanitizePlayUrl(
-                    sanitizedDirectUrl.ifBlank { episodes.firstOrNull { it.url.isNotBlank() }?.url.orEmpty() }
-                )
-
-                if (playUrl.isBlank()) {
+            val startedAt = System.currentTimeMillis()
+            val ticker = launch {
+                while (true) {
+                    delay(1000)
+                    val sec = ((System.currentTimeMillis() - startedAt) / 1000).toInt()
                     LeanbackToastState.I.showToast(
-                        "「${item.name}」$lineLabel 暂无可用剧集/直链"
+                        "正在解析线路：$lineLabel · 已等待 $sec 秒", loadingDuration, loadingToastId
+                    )
+                }
+            }
+            try {
+                // 自带有效直链：跳过网络解析，直接起播
+                if (directUrl.isNotBlank()) {
+                    lineSession?.restoreRequested = true
+                    playVod(
+                        VodPlaybackRequest(
+                            vodKey = VodPosterItem(name = item.name, year = item.year).uniqueKey,
+                            title = item.name,
+                            lineName = item.apiName,
+                            playUrl = directUrl,
+                            episodes = emptyList(),
+                            episodeIndex = 0,
+                            lines = emptyList(),
+                            pan = item.pan,
+                        )
                     )
                     return@launch
                 }
 
+                // 流式解析：匹配到当前点击线路即返回，不傻等其它慢线路
+                val matchedSnapshot = withTimeoutOrNull(Constants.VOD_SEARCH_TOTAL_TIMEOUT) {
+                    vodRepository.getVodPlayLinesFlow(item.name, targetYear = item.year)
+                        .firstOrNull { snapshot -> snapshot.any { matchesLine(it, item) } }
+                }
+                if (matchedSnapshot == null) {
+                    LeanbackToastState.I.showToast(
+                        "该线路解析超时（${Constants.VOD_SEARCH_TOTAL_TIMEOUT / 1000} 秒），已恢复，请在列表中选择其它线路"
+                    )
+                    return@launch
+                }
+
+                val matchedLine = matchedSnapshot.first { matchesLine(it, item) }
+                val episodes = matchedLine.episodes
+                val playUrl = sanitizePlayUrl(episodes.firstOrNull { it.url.isNotBlank() }?.url.orEmpty())
+                if (playUrl.isBlank()) {
+                    LeanbackToastState.I.showToast("「${item.name}」$lineLabel 暂无可用剧集/直链")
+                    return@launch
+                }
+
+                lineSession?.restoreRequested = true
                 playVod(
                     VodPlaybackRequest(
                         // 断点续播按「清洗片名 + 年份」归并，不跟随播放地址变化
                         vodKey = VodPosterItem(name = item.name, year = item.year).uniqueKey,
                         title = item.name,
-                        lineName = matchedLine?.name ?: item.apiName,
+                        lineName = matchedLine.name,
                         playUrl = playUrl,
                         episodes = episodes,
                         episodeIndex = 0,
-                        // 带上全部线路：播放失败时自动换下一条（尝试过的线路会被移除）
-                        lines = allLines,
+                        // 带上已到达的线路快照：播放失败时自动换下一条（尝试过的线路会被移除）
+                        lines = matchedSnapshot,
                         // 网盘线路：带上识别结果，播放链路会在起播前拦下并给出授权说明
-                        pan = matchedLine?.pan ?: item.pan,
+                        pan = matchedLine.pan,
                     )
                 )
             } catch (ex: CancellationException) {
@@ -696,6 +792,7 @@ fun LeanbackVodSearchScreen(
                 LeanbackToastState.I.showToast("线路解析失败，已恢复，可按确定重试或换一条线路")
             } finally {
                 // 无论成功、超时还是异常都复位：避免 playingLine 卡死导致后续确认键静默无效
+                ticker.cancel()
                 playingLine = false
                 loadingLineKey = null
             }
@@ -779,9 +876,11 @@ fun LeanbackVodSearchScreen(
                     lineList = lineList,
                     testing = testing,
                     loadingLineKey = loadingLineKey,
+                    listState = lineListState,
                     backFocusRequester = lineViewBackFocusRequester,
                     testAllFocusRequester = lineViewTestAllFocusRequester,
                     firstLineFocusRequester = firstLineFocusRequester,
+                    focusRequesterFor = { key -> lineFocusRequesters.getOrPut(key) { FocusRequester() } },
                     requestFocus = { target -> requestFocusWithRetry(target) },
                     onBack = { backToPosters() },
                     onTestAll = { testAllLines() },
@@ -809,7 +908,7 @@ fun LeanbackVodSearchScreen(
                             modifier = Modifier.fillMaxSize(),
                             // 状态提到视图外：海报墙 ↔ 线路视图切换后滚动位置与焦点都不丢
                             state = gridState,
-                            contentPadding = PaddingValues(top = 8.dp, bottom = 16.dp),
+                            contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
@@ -1100,9 +1199,11 @@ private fun LeanbackVodSearchLineView(
     lineList: List<VodLineSpeed>,
     testing: Boolean,
     loadingLineKey: String? = null,
+    listState: TvLazyListState,
     backFocusRequester: FocusRequester,
     testAllFocusRequester: FocusRequester,
     firstLineFocusRequester: FocusRequester,
+    focusRequesterFor: (String) -> FocusRequester = { FocusRequester() },
     requestFocus: (FocusRequester) -> Unit = {},
     onBack: () -> Unit = {},
     onTestAll: () -> Unit = {},
@@ -1179,8 +1280,9 @@ private fun LeanbackVodSearchLineView(
 
             TvLazyColumn(
                 modifier = Modifier.weight(1f).fillMaxHeight(),
-                // 上下 6dp 留白：给条目焦点微缩放与发光描边预留空间，避免被懒列表边界裁平
-                contentPadding = PaddingValues(vertical = 6.dp),
+                state = listState,
+                // 顶部 6dp 给焦点描边留白，底部 24dp 保证最后一行及聚焦缩放不贴底被裁切
+                contentPadding = PaddingValues(top = 6.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 // 线路同样用稳定 key：新线路只在末尾追加，已有线路的焦点与测速状态不受影响
@@ -1193,7 +1295,8 @@ private fun LeanbackVodSearchLineView(
                         line = line,
                         isTesting = testing,
                         isLoading = loadingLineKey == vodLineKey(line.item),
-                        focusRequester = if (index == 0) firstLineFocusRequester else null,
+                        focusRequester = if (index == 0) firstLineFocusRequester
+                        else focusRequesterFor(vodLineKey(line.item)),
                         // 首条线路按上显式交焦给测速按钮；任意线路按右键也可直达测速按钮
                         up = if (index == 0) testAllFocusRequester else null,
                         onUpNavigate = if (index == 0) {
