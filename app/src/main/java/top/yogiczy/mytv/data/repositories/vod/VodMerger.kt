@@ -45,8 +45,9 @@ object VodMerger {
     private val englishSeasonRegex = Regex("season(\\d+)", RegexOption.IGNORE_CASE)
     private val shortSeasonRegex = Regex("s(\\d+)$", RegexOption.IGNORE_CASE)
 
-    /** 多集剧信号：remarks 里出现集数/连载信息 */
-    private val seriesSignalRegex = Regex("更新至|全\\d+集|共\\d+集|第\\d+集|连载|电视剧|剧集", RegexOption.IGNORE_CASE)
+    /** 多集剧信号：remarks 里出现集数/连载信息（含「已完结/完结」这类无前缀的连载收尾标记） */
+    private val seriesSignalRegex =
+        Regex("更新至|全\\d+集|共\\d+集|第\\d+集|连载|电视剧|剧集|已完结|完结", RegexOption.IGNORE_CASE)
 
     /** 电影信号：remarks 里出现单集/电影介质信息 */
     private val movieSignalRegex = Regex("正片|电影版|剧场版|蓝光|BD|完整版", RegexOption.IGNORE_CASE)
@@ -200,6 +201,83 @@ object VodMerger {
             "剧集" -> item.contentType != "电影"
             else -> true
         }
+
+    /**
+     * 目标卡片选择（纯函数，可单测）
+     *
+     * 背景：同名作品常同时存在「1987 电影」与「1987 电视剧」两张卡片，并发搜索下谁先返回谁排前面；
+     * 只按年份挑选会让先到的同名剧集卡抢走目标（真机《末代皇帝》点豆瓣 TOP250 落到 28 集剧集）。
+     *
+     * 优先级（严格四级，同级保持到达顺序）：
+     * 1. 年份匹配 且 形态兼容（电影目标下再优先卡片 contentType=="电影"）
+     * 2. 形态兼容
+     * 3. 年份匹配
+     * 4. 片名最短回退
+     *
+     * @param candidates 聚合搜索结果（未按目标过滤）
+     * @param keyword 目标片名
+     * @param targetYear 目标年份（豆瓣卡片自带，可为空）
+     * @param contentType 目标形态（"电影" / "剧集" / null）
+     */
+    fun selectTargetCard(
+        candidates: List<VodAggregatedItem>,
+        keyword: String,
+        targetYear: String? = null,
+        contentType: String? = null,
+    ): VodAggregatedItem? {
+        if (candidates.isEmpty()) return null
+        val cleanKeyword = cleanName(keyword)
+        val nameMatches = candidates.filter { cleanName(it.name) == cleanKeyword }.ifEmpty {
+            candidates.filter { isTitleMatch(it.name, keyword) }
+        }
+        if (nameMatches.isEmpty()) return null
+
+        val year = cleanYear(targetYear.orEmpty())
+        val trimmedType = contentType?.trim()
+        fun yearMatched(item: VodAggregatedItem): Boolean =
+            year.isNotEmpty() && cleanYear(item.year) == year
+        fun formCompatible(item: VodAggregatedItem): Boolean = isFormCompatible(item, contentType)
+        fun explicitTarget(item: VodAggregatedItem): Boolean =
+            trimmedType != null && trimmedType.isNotEmpty() && item.contentType == trimmedType
+
+        return nameMatches.firstOrNull { yearMatched(it) && formCompatible(it) && explicitTarget(it) }
+            ?: nameMatches.firstOrNull { yearMatched(it) && formCompatible(it) }
+            ?: nameMatches.firstOrNull { formCompatible(it) }
+            ?: nameMatches.firstOrNull { yearMatched(it) }
+            ?: nameMatches.minByOrNull { it.name.length }
+    }
+
+    /**
+     * 搜索结果按目标「年份 + 形态」置顶（纯函数，可单测）
+     *
+     * 不删除任何卡片，只调整顺序：双重匹配置顶 → 形态匹配 → 年份匹配 → 其余保持相关度次序。
+     * @param itemList 已按相关度排好序的结果列表
+     */
+    fun sortByTargetMatch(
+        itemList: List<VodAggregatedItem>,
+        targetYear: String? = null,
+        contentType: String? = null,
+    ): List<VodAggregatedItem> {
+        val year = cleanYear(targetYear.orEmpty())
+        val trimmedType = contentType?.trim()
+        if (year.isEmpty() && trimmedType.isNullOrEmpty()) return itemList
+
+        fun yearMatched(item: VodAggregatedItem): Boolean =
+            year.isNotEmpty() && cleanYear(item.year) == year
+        fun formCompatible(item: VodAggregatedItem): Boolean = isFormCompatible(item, contentType)
+
+        // 稳定排序：rank 相同则保持原相关度次序（sortedWith 为稳定排序）
+        return itemList.sortedWith(
+            compareBy<VodAggregatedItem> { item ->
+                when {
+                    yearMatched(item) && formCompatible(item) -> 0
+                    formCompatible(item) -> 1
+                    yearMatched(item) -> 2
+                    else -> 3
+                }
+            }
+        )
+    }
 
     /**
      * 线路展示档位（纯函数）：

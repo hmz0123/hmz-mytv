@@ -185,6 +185,8 @@ fun LeanbackVodSearchScreen(
     extraTitles: List<String> = emptyList(),
     onPlayVod: ((VodPlaybackRequest) -> Unit)? = null,
     lineSession: LeanbackVodSearchLineSession? = null,
+    targetContentType: String? = null,
+    targetYear: String? = null,
 ) {
     val childPadding = rememberLeanbackChildPadding()
     val coroutineScope = rememberCoroutineScope()
@@ -494,6 +496,15 @@ fun LeanbackVodSearchScreen(
      * 后续接口到达后再按「清洗后片名 + 年份」增量合并线路，全程后台线程，失败只提示不崩溃
      * @param keywordOverride 显式指定的关键词（自动搜索/点选词时直接用传入片名，不依赖尚未生效的状态）
      */
+    /**
+     * 是否把「目标年份 + 形态」提示用于本次搜索排序：
+     * 只有详情页带过来的目标（且仍在搜同一个片名）才生效，避免手动搜其它关键词时被误置顶
+     */
+    fun targetHintApplicable(keywordNow: String): Boolean {
+        val hasHint = !targetYear.isNullOrBlank() || !targetContentType.isNullOrBlank()
+        return hasHint && keywordNow == initialKeyword.trim()
+    }
+
     fun search(keywordOverride: String? = null) {
         val typedKeyword = (keywordOverride ?: keyword).trim()
         if (typedKeyword.isEmpty()) {
@@ -560,7 +571,14 @@ fun LeanbackVodSearchScreen(
                     } else {
                         partial
                     }
-                    resultList = VodMerger.sortByRelevance(matched, searchKeyword)
+                    resultList = VodMerger.sortByRelevance(matched, searchKeyword).let { sorted ->
+                        // 从详情页带目标年份/形态进来时：保留全部卡片，只把双重匹配的卡片置顶
+                        if (targetHintApplicable(searchKeyword)) {
+                            VodMerger.sortByTargetMatch(sorted, targetYear, targetContentType)
+                        } else {
+                            sorted
+                        }
+                    }
 
                     // 增量刷新不能打断用户：选中项按「清洗片名 + 年份」保留，
                     // 右侧线路只追加新到的、不重排已有线路，保证焦点与测速结果都不丢
@@ -753,9 +771,21 @@ fun LeanbackVodSearchScreen(
                 }
 
                 // 流式解析：匹配到当前点击线路即返回，不傻等其它慢线路
+                // 形态优先取用户实际点选卡片的 contentType，其次详情页带过来的目标形态，最后按 remarks 推导：
+                // 避免同名剧集卡在二次查找里把电影线路顶掉
+                val contentTypeHint = selectedItem?.contentType?.takeIf { it.isNotBlank() }
+                    ?: targetContentType?.takeIf { it.isNotBlank() }
+                    ?: when (VodMerger.formOf(item)) {
+                        VodMerger.VodForm.MOVIE -> "电影"
+                        VodMerger.VodForm.SERIES -> "剧集"
+                        VodMerger.VodForm.UNKNOWN -> null
+                    }
                 val matchedSnapshot = withTimeoutOrNull(Constants.VOD_SEARCH_TOTAL_TIMEOUT) {
-                    vodRepository.getVodPlayLinesFlow(item.name, targetYear = item.year)
-                        .firstOrNull { snapshot -> snapshot.any { matchesLine(it, item) } }
+                    vodRepository.getVodPlayLinesFlow(
+                        item.name,
+                        contentType = contentTypeHint,
+                        targetYear = item.year,
+                    ).firstOrNull { snapshot -> snapshot.any { matchesLine(it, item) } }
                 }
                 if (matchedSnapshot == null) {
                     LeanbackToastState.I.showToast(

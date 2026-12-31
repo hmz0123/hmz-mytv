@@ -541,20 +541,15 @@ class VodRepository {
         }
 
         // 1. 先聚合搜索定位影片（复用一次性搜索，这一步是定位目标影片的必经之路）
-        // 定位优先级：清洗片名 + 目标年份 > 形态兼容 > 最短片名回退
+        // 定位优先级：年份+形态双重匹配 > 形态兼容 > 年份匹配 > 最短片名回退（纯函数见 VodMerger.selectTargetCard）
         // 豆瓣电影榜带来的 contentType/year 必须在这里生效，否则同名电视剧卡片会被当成目标
         val aggregated = searchVodListAggregated(searchKeyword)
-        val nameMatches = aggregated.filter {
-            VodMerger.cleanName(it.name) == VodMerger.cleanName(searchKeyword)
-        }.ifEmpty {
-            aggregated.filter { VodMerger.isTitleMatch(it.name, searchKeyword) }
-        }
-        val target = nameMatches.firstOrNull {
-            year.isNotEmpty() && VodMerger.cleanYear(it.year) == year
-        } ?: nameMatches.firstOrNull {
-            VodMerger.isFormCompatible(it, contentType)
-        } ?: nameMatches.minByOrNull { it.name.length }
-        ?: run {
+        val target = VodMerger.selectTargetCard(
+            candidates = aggregated,
+            keyword = searchKeyword,
+            targetYear = year,
+            contentType = contentType,
+        ) ?: run {
             send(emptyList())
             return@withContext
         }

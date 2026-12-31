@@ -1,0 +1,147 @@
+package top.yogiczy.mytv.data.repositories.vod
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import top.yogiczy.mytv.data.entities.VodAggregatedItem
+import top.yogiczy.mytv.data.entities.VodItem
+
+/**
+ * 目标卡片选择与搜索结果目标排序回归（真机《末代皇帝》：1987 电影被同名 28 集剧集抢占）
+ */
+class VodTargetSelectionTest {
+
+    private fun card(
+        name: String,
+        year: String,
+        contentType: String,
+        lines: Int = 1,
+    ) = VodAggregatedItem(
+        name = name,
+        year = year,
+        contentType = contentType,
+        mergeKey = "$name|$year",
+        lines = List(lines) { index ->
+            VodItem(
+                name = name,
+                year = year,
+                apiUrl = "api$index",
+                apiName = "api$index",
+                vodId = "id$index",
+                playUrl = "api$index/play",
+            )
+        },
+    )
+
+    @Test
+    fun `1987 剧集卡先到 1987 电影卡后到时 电影目标必须选中电影卡`() {
+        val series = card("末代皇帝", "1987", "剧集", lines = 6)
+        val movie = card("末代皇帝", "1987", "电影")
+
+        // 顺序即到达顺序：剧集卡在前，不能因为年份相同就被选中
+        val target = VodMerger.selectTargetCard(
+            candidates = listOf(series, movie),
+            keyword = "末代皇帝",
+            targetYear = "1987",
+            contentType = "电影",
+        )
+        assertSame(movie, target)
+    }
+
+    @Test
+    fun `电影卡年份为空时 电影目标仍优先选中电影卡`() {
+        val series = card("末代皇帝", "1987", "剧集", lines = 6)
+        val movie = card("末代皇帝", "", "电影")
+
+        val target = VodMerger.selectTargetCard(
+            candidates = listOf(series, movie),
+            keyword = "末代皇帝",
+            targetYear = "1987",
+            contentType = "电影",
+        )
+        assertSame(movie, target)
+    }
+
+    @Test
+    fun `没有任何形态兼容卡片时 回退到年份匹配卡`() {
+        val series = card("末代皇帝", "1987", "剧集", lines = 6)
+        val other = card("末代皇帝", "2010", "剧集", lines = 3)
+
+        val target = VodMerger.selectTargetCard(
+            candidates = listOf(other, series),
+            keyword = "末代皇帝",
+            targetYear = "1987",
+            contentType = "电影",
+        )
+        assertSame(series, target)
+    }
+
+    @Test
+    fun `无目标年份与形态时优先清洗片名完全一致的卡片`() {
+        val fuzzy = card("末代皇帝 电视剧版", "", "")
+        val exact = card("末代皇帝", "", "")
+
+        // 没有目标提示时不做年份/形态偏好，但清洗片名完全一致的卡片优先（与改动前一致）
+        val target = VodMerger.selectTargetCard(
+            candidates = listOf(fuzzy, exact),
+            keyword = "末代皇帝",
+        )
+        assertSame(exact, target)
+    }
+
+    @Test
+    fun `候选为空或与关键词无关时返回 null`() {
+        assertNull(VodMerger.selectTargetCard(emptyList(), "末代皇帝", "1987", "电影"))
+        assertNull(
+            VodMerger.selectTargetCard(listOf(card("霸王别姬", "1993", "电影")), "末代皇帝", "1987", "电影")
+        )
+    }
+
+    @Test
+    fun `搜索结果按年份与形态双重匹配置顶且不删卡片`() {
+        val series = card("末代皇帝", "1987", "剧集", lines = 6)
+        val movie = card("末代皇帝", "1987", "电影")
+        val other = card("末代皇帝", "2010", "剧集", lines = 2)
+
+        val sorted = VodMerger.sortByTargetMatch(
+            itemList = listOf(series, other, movie),
+            targetYear = "1987",
+            contentType = "电影",
+        )
+        assertEquals(3, sorted.size)
+        assertSame(movie, sorted[0])
+        // 形态不兼容的剧集卡沉底，但仍保留
+        assertTrue(sorted.indexOf(series) > 0)
+        assertTrue(sorted.containsAll(listOf(series, movie, other)))
+    }
+
+    @Test
+    fun `无目标提示时排序保持原相关度次序`() {
+        val list = listOf(card("末代皇帝", "1987", "剧集"), card("末代皇帝", "1987", "电影"))
+        assertEquals(list, VodMerger.sortByTargetMatch(list))
+    }
+
+    @Test
+    fun `remarks 出现已完结判为剧集 正片仍为电影`() {
+        val finished = VodItem(name = "末代皇帝", remarks = "已完结")
+        val plainFinished = VodItem(name = "末代皇帝", remarks = "完结")
+        val feature = VodItem(name = "末代皇帝", remarks = "正片")
+
+        assertEquals(VodMerger.VodForm.SERIES, VodMerger.formOf(finished))
+        assertEquals(VodMerger.VodForm.SERIES, VodMerger.formOf(plainFinished))
+        assertEquals(VodMerger.VodForm.MOVIE, VodMerger.formOf(feature))
+    }
+
+    @Test
+    fun `归并后完结剧集条目不会被标成电影形态`() {
+        val merged = VodMerger.merge(
+            listOf(
+                VodItem(name = "末代皇帝", year = "1987", remarks = "已完结", apiUrl = "a", apiName = "a", vodId = "1"),
+            )
+        )
+        assertEquals(1, merged.size)
+        assertEquals("剧集", merged[0].contentType)
+    }
+}

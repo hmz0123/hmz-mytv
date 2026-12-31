@@ -139,6 +139,13 @@ fun LeanbackVodDetailScreen(
     var openingLineIndex by remember(item.uniqueKey) { mutableIntStateOf(-1) }
     var openingEpisodeIndex by remember(item.uniqueKey) { mutableIntStateOf(-1) }
 
+    // 电影目标：全部线路都是 >2 集的同名剧集时，必须明确告知「以下为同名剧集线路」，不能静默当成电影
+    val movieTarget = remember(item.uniqueKey) {
+        VodMovieLinePriority.isMovieTarget(item.contentType)
+    }
+    val onlySeriesLines = movieTarget && lineList.isNotEmpty() &&
+            lineList.all { it.episodes.size > VodMovieLinePriority.MOVIE_EPISODE_MAX }
+
     // 上次观看记录（仅用于头部提示）：SP + JSON 读取放在 IO，避免主线程做解析
     var latestProgress by remember(item.uniqueKey) { mutableStateOf<VodPlaybackProgress?>(null) }
     LaunchedEffect(item.uniqueKey) {
@@ -212,7 +219,8 @@ fun LeanbackVodDetailScreen(
                         lineIndex = preferredIndex
                     }
                 }
-                lineList = partial
+                // 防御性再排一次：保证电影目标下 >2 集的同名剧集线路始终沉底（缓存路径也安全）
+                lineList = VodMovieLinePriority.sort(partial, item.contentType, item.year)
             }
         } catch (ex: CancellationException) {
             throw ex
@@ -459,6 +467,15 @@ fun LeanbackVodDetailScreen(
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
+                    } else if (onlySeriesLines) {
+                        // 电影目标但资源站只有同名剧集：非侵入提示 + 剧集线路沉底标注，不让用户误以为放的是电影
+                        Text(
+                            text = "未找到电影正片线路，以下为同名剧集线路",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
 
                     TvLazyRow(
@@ -467,8 +484,11 @@ fun LeanbackVodDetailScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         rowItemsIndexed(lineList) { index, line ->
+                            val isSeriesLine = movieTarget &&
+                                    line.episodes.size > VodMovieLinePriority.MOVIE_EPISODE_MAX
                             LeanbackVodLineChip(
-                                text = line.name.ifBlank { "线路${index + 1}" },
+                                text = line.name.ifBlank { "线路${index + 1}" } +
+                                        if (isSeriesLine) " · 剧集${line.episodes.size}集" else "",
                                 selected = index == lineIndex,
                                 isOpening = openingInProgress && openingLineIndex == index,
                                 // 确认键一次即切到该线路并起播首集（无可用分集时明确提示）

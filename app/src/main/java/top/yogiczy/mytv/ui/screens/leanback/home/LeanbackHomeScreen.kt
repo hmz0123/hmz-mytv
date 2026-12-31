@@ -90,6 +90,12 @@ class LeanbackHomeNavState {
     /** 搜索页的来源详情页：返回键回到该详情页，而不是海报墙 */
     var searchFromDetail by mutableStateOf<VodPosterItem?>(null)
 
+    /** 从详情页带进搜索页的目标形态（"电影" / "剧集"）：搜索排序与二次解析据此优先命中正片 */
+    var searchTargetContentType by mutableStateOf<String?>(null)
+
+    /** 从详情页带进搜索页的目标年份：与形态一起构成「年份 + 形态」双重优先 */
+    var searchTargetYear by mutableStateOf<String?>(null)
+
     /** 搜索线路视图会话：播放返回时据此还原测速线路列表与焦点 */
     val searchLineSession = LeanbackVodSearchLineSession()
 }
@@ -275,6 +281,10 @@ fun LeanbackHomeScreen(
                         // 带上片名进入搜索页，并记录来源详情页（返回键要回到这里）
                         navState.searchKeyword = currentDetailItem.name
                         navState.searchFromDetail = currentDetailItem
+                        // 目标形态 + 年份一并透传：搜索排序与二次解析都据此优先命中正片，
+                        // 避免同名多集剧卡在搜索页把电影顶到后面（真机《末代皇帝》）
+                        navState.searchTargetContentType = currentDetailItem.contentType
+                        navState.searchTargetYear = currentDetailItem.year
                         setDetailItem(null)
                         setRoute(LeanbackHomeRoute.SEARCH)
                     },
@@ -299,7 +309,16 @@ fun LeanbackHomeScreen(
                         focusRequesters = toolbarFocusRequesters,
                         onFocused = { index -> lastToolbarIndex = index },
                         onSelect = { item ->
-                            if (item.route == null) onOpenLive() else setRoute(item.route)
+                            if (item.route == null) {
+                                onOpenLive()
+                            } else {
+                                // 手动从工具栏进搜索页：清掉详情页带过来的目标形态/年份，避免误置顶
+                                if (item.route == LeanbackHomeRoute.SEARCH) {
+                                    navState.searchTargetContentType = null
+                                    navState.searchTargetYear = null
+                                }
+                                setRoute(item.route)
+                            }
                         },
                     )
 
@@ -335,6 +354,9 @@ fun LeanbackHomeScreen(
                                 onPlayVod = { request -> onPlayVod(request) },
                                 // 播放返回（含失败返回）后据此还原线路视图与焦点
                                 lineSession = navState.searchLineSession,
+                                // 详情页带过来的目标形态/年份：只影响排序与二次解析，不删卡片
+                                targetContentType = navState.searchTargetContentType,
+                                targetYear = navState.searchTargetYear,
                             )
 
                             LeanbackHomeRoute.FAVORITE -> LeanbackVodRecordScreen(
