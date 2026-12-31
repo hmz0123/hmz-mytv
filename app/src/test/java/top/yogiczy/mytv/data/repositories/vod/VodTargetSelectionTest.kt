@@ -1,7 +1,6 @@
 package top.yogiczy.mytv.data.repositories.vod
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -80,6 +79,63 @@ class VodTargetSelectionTest {
     }
 
     @Test
+    fun `候选卡列表不再剔除形态降权卡 电影卡居前剧集卡沉底保留`() {
+        val series = card("末代皇帝", "1987", "剧集", lines = 6)
+        val movie = card("末代皇帝", "1987", "电影")
+        val other = card("末代皇帝", "2010", "电影")
+
+        val candidates = VodMerger.selectTargetCandidates(
+            candidates = listOf(series, movie, other),
+            keyword = "末代皇帝",
+            targetYear = "1987",
+            contentType = "电影",
+            limit = 3,
+        )
+        // 首个仍是年份+形态双重匹配的电影卡；剧集卡只降权沉底，不再整卡剔除
+        assertSame(movie, candidates[0])
+        assertSame(other, candidates[1])
+        assertSame(series, candidates[2])
+        assertEquals(3, candidates.size)
+    }
+
+    @Test
+    fun `精确名剧集卡与带后缀正片卡并存时全部保留且正片卡排第一`() {
+        val series = card("末代皇帝", "1987", "剧集", lines = 3)
+        val suffixedMovie = card("末代皇帝 电影版", "", "电影", lines = 7)
+
+        val candidates = VodMerger.selectTargetCandidates(
+            candidates = listOf(series, suffixedMovie),
+            keyword = "末代皇帝",
+            targetYear = "1987",
+            contentType = "电影",
+            limit = 6,
+        )
+        // 搜索页能展示的带后缀正片卡必须进候选池，且显式电影卡即使空年份也排在剧集卡之前
+        assertEquals(2, candidates.size)
+        assertSame(suffixedMovie, candidates[0])
+        assertSame(series, candidates[1])
+    }
+
+    @Test
+    fun `空年份电影卡排在同年未知与剧集卡之前`() {
+        val unknown = card("末代皇帝", "1987", "")
+        val series = card("末代皇帝", "1987", "剧集", lines = 28)
+        val emptyYearMovie = card("末代皇帝", "", "电影", lines = 7)
+
+        val candidates = VodMerger.selectTargetCandidates(
+            candidates = listOf(series, unknown, emptyYearMovie),
+            keyword = "末代皇帝",
+            targetYear = "1987",
+            contentType = "电影",
+            limit = 6,
+        )
+        assertEquals(3, candidates.size)
+        assertSame(emptyYearMovie, candidates[0])
+        assertSame(unknown, candidates[1])
+        assertSame(series, candidates[2])
+    }
+
+    @Test
     fun `无目标年份与形态时优先清洗片名完全一致的卡片`() {
         val fuzzy = card("末代皇帝 电视剧版", "", "")
         val exact = card("末代皇帝", "", "")
@@ -144,26 +200,6 @@ class VodTargetSelectionTest {
         )
         assertEquals(1, merged.size)
         assertEquals("剧集", merged[0].contentType)
-    }
-
-    @Test
-    fun `候选卡列表首个即目标卡 其余只在形态兼容卡里顺延`() {
-        val series = card("末代皇帝", "1987", "剧集", lines = 6)
-        val movie = card("末代皇帝", "1987", "电影")
-        val other = card("末代皇帝", "2010", "电影")
-
-        val candidates = VodMerger.selectTargetCandidates(
-            candidates = listOf(series, movie, other),
-            keyword = "末代皇帝",
-            targetYear = "1987",
-            contentType = "电影",
-            limit = 3,
-        )
-        // 首个仍是年份+形态双重匹配的电影卡；形态不兼容的剧集卡不进顺延名单
-        assertSame(movie, candidates.first())
-        assertFalse(candidates.contains(series))
-        assertTrue(candidates.contains(other))
-        assertEquals(2, candidates.size)
     }
 
     @Test

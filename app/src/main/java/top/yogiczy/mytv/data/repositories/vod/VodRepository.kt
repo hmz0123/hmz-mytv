@@ -63,9 +63,10 @@ class VodRepository {
 
         /**
          * 首张目标卡降级（电影目标下全为剧集线路）时，最多顺延再试几张候选卡。
-         * 共用总预算 [Constants.VOD_SEARCH_TOTAL_TIMEOUT]，不无限等待，正常路径不受影响。
+         * 取 5 → 候选池上限 6 张，覆盖多源拆分出的同名卡片（正片/剧集/空年份各成一卡）；
+         * 共用总预算 [Constants.VOD_DETAIL_TOTAL_BUDGET]，不无限等待，正常路径不受影响。
          */
-        const val FALLBACK_CARD_LIMIT = 2
+        const val FALLBACK_CARD_LIMIT = 5
 
         /**
          * 同卡顺延补拉的每批并发条数：首轮未命中正片时，按每批 2 条小并发补拉剩余线路，
@@ -601,15 +602,29 @@ class VodRepository {
             }
             triedCards++
 
+            // 跨卡预算公平：后面还有未尝试的候选卡、且本卡不是显式电影正片卡时，
+            // 本卡最多消耗剩余预算的一半（首卡最多约 10 秒），给排在后面的正片卡留保底预算；
+            // 整体总耗时仍严格封顶 [Constants.VOD_DETAIL_TOTAL_BUDGET]
+            val remainingBeforeCard = budgetLeft()
+            val isDefiniteFeatureCard = VodMovieLinePriority.isMovieTarget(contentType) &&
+                    card.contentType?.trim() == "电影"
+            val cardBudgetMs = if (cardIndex < candidateCards.lastIndex && !isDefiniteFeatureCard) {
+                remainingBeforeCard / 2
+            } else {
+                remainingBeforeCard
+            }
+            val cardDeadline = System.currentTimeMillis() + cardBudgetMs
+            fun cardBudgetLeft(): Long = minOf(budgetLeft(), cardDeadline - System.currentTimeMillis())
+
             // 截断前先按目标形态/年份预排序：正片/≤2 集源排最前、剧集信号排后、异年沉底，
             // 避免「正片源排在第 N 条之后被 take 截断」（真机《末代皇帝》）
             val sortedLines = VodMerger.sortLinesForTarget(card.lines, year, contentType)
             val firstRound = Constants.VOD_DETAIL_MAX_LINE
             val cardCap = minOf(sortedLines.size, Constants.VOD_DETAIL_MAX_LINE_TOTAL)
 
-            // 单条线路拉取：按剩余总预算裁剪单条超时（严格封顶总预算），失败/超时静默跳过
+            // 单条线路拉取：按本卡剩余预算裁剪单条超时，失败/超时静默跳过
             suspend fun fetchLine(line: VodItem): List<VodPlayLine> {
-                val remaining = budgetLeft()
+                val remaining = cardBudgetLeft()
                 if (remaining <= 0) return emptyList()
                 val detail = runCatching {
                     withTimeoutOrNull(minOf(Constants.VOD_DETAIL_TIMEOUT, remaining)) {
@@ -638,8 +653,8 @@ class VodRepository {
             var index = 0
             val firstEnd = minOf(firstRound, cardCap)
             while (index < firstEnd) {
-                if (budgetLeft() <= 0) {
-                    log.i("详情总预算用尽，停止拉取（已尝试 $triedLines 条线路 / $triedCards 张卡）")
+                if (cardBudgetLeft() <= 0) {
+                    log.i("本卡预算或详情总预算用尽，停止拉取（已尝试 $triedLines 条线路 / $triedCards 张卡）")
                     break
                 }
                 val line = sortedLines[index]
@@ -655,8 +670,8 @@ class VodRepository {
             while (index >= firstEnd && index < cardCap &&
                 !VodMovieLinePriority.isEffectiveHit(result, contentType)
             ) {
-                if (budgetLeft() <= 0) {
-                    log.i("详情总预算用尽，停止顺延（已尝试 $triedLines 条线路 / $triedCards 张卡）")
+                if (cardBudgetLeft() <= 0) {
+                    log.i("本卡预算或详情总预算用尽，停止顺延（已尝试 $triedLines 条线路 / $triedCards 张卡）")
                     break
                 }
                 val batchEnd = minOf(index + SAME_CARD_EXTEND_BATCH_SIZE, cardCap)

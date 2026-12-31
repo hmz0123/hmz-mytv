@@ -231,8 +231,12 @@ object VodMerger {
      * 目标候选卡列表（纯函数，可单测）
      *
      * 首个元素即 [selectTargetCard] 的结果；其余按同优先级顺延，供「首卡降级时顺延再试」使用。
-     * 只要存在形态兼容的候选卡，就只在兼容卡里顺延（避免用同名剧集卡去凑数）；
-     * 完全没有兼容卡时才退回全部同名卡，保证「资源站只有剧集」时仍有兜底展示。
+     * 候选可见性不变量：与搜索页同口径 [isTitleMatch] 取全集，搜索页能展示的同名卡详情页都必须能进候选池；
+     * 精确片名、年份、形态只用于排序降权，绝不整卡剔除。
+     *
+     * 电影目标严格优先级（同档内：年份匹配 > 空年份 > 异年；精确片名匹配优先）：
+     * 显式电影卡 → 同名未知形态卡 → 剧集卡；
+     * 非电影目标：形态兼容卡优先，其次年份/片名匹配。
      *
      * @param limit 最多返回几张候选卡（首卡 + 顺延张数）
      */
@@ -245,33 +249,42 @@ object VodMerger {
     ): List<VodAggregatedItem> {
         if (candidates.isEmpty() || limit <= 0) return emptyList()
         val cleanKeyword = cleanName(keyword)
-        val nameMatches = candidates.filter { cleanName(it.name) == cleanKeyword }.ifEmpty {
-            candidates.filter { isTitleMatch(it.name, keyword) }
-        }
+        // 与搜索页过滤完全一致（isTitleMatch）：不再因清洗后片名多出后缀而把卡片硬剔除
+        val nameMatches = candidates.filter { isTitleMatch(it.name, keyword) }
         if (nameMatches.isEmpty()) return emptyList()
 
         val year = cleanYear(targetYear.orEmpty())
         val trimmedType = contentType?.trim()
-        fun yearMatched(item: VodAggregatedItem): Boolean =
-            year.isNotEmpty() && cleanYear(item.year) == year
-        fun formCompatible(item: VodAggregatedItem): Boolean = isFormCompatible(item, contentType)
-        fun explicitTarget(item: VodAggregatedItem): Boolean =
-            trimmedType != null && trimmedType.isNotEmpty() && item.contentType == trimmedType
+        val isMovie = trimmedType == "电影"
 
-        val compatible = nameMatches.filter { formCompatible(it) }
-        val pool = compatible.ifEmpty { nameMatches }
+        fun yearRank(item: VodAggregatedItem): Int {
+            if (year.isEmpty()) return 0
+            val itemYear = cleanYear(item.year)
+            return when {
+                itemYear == year -> 0
+                itemYear.isEmpty() -> 1
+                else -> 2
+            }
+        }
+
+        fun exactNameRank(item: VodAggregatedItem): Int =
+            if (cleanName(item.name) == cleanKeyword) 0 else 1
+
+        fun formRank(item: VodAggregatedItem): Int = if (isMovie) {
+            when (item.contentType?.trim()) {
+                "电影" -> 0
+                "剧集" -> 2
+                else -> 1
+            }
+        } else {
+            if (isFormCompatible(item, contentType)) 0 else 1
+        }
 
         // 稳定排序：同级保持到达顺序（sortedWith 为稳定排序）
-        val ordered = pool.sortedWith(
-            compareBy<VodAggregatedItem> { item ->
-                when {
-                    yearMatched(item) && formCompatible(item) && explicitTarget(item) -> 0
-                    yearMatched(item) && formCompatible(item) -> 1
-                    formCompatible(item) -> 2
-                    yearMatched(item) -> 3
-                    else -> 4
-                }
-            }.thenBy { it.name.length }
+        val ordered = nameMatches.sortedWith(
+            compareBy<VodAggregatedItem> { formRank(it) }
+                .thenBy { yearRank(it) }
+                .thenBy { exactNameRank(it) }
         )
         return ordered.take(limit)
     }
