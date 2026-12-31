@@ -21,7 +21,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -52,6 +53,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.tv.foundation.lazy.grid.TvGridCells
 import androidx.tv.foundation.lazy.grid.TvLazyVerticalGrid
@@ -1243,13 +1245,17 @@ private fun LeanbackVodSearchLineView(
             horizontalArrangement = Arrangement.spacedBy(20.dp),
         ) {
             Column(
-                // 海报列按内容自撑、顶部对齐：不参与右侧线路列表的行高约束
-                modifier = Modifier.width(260.dp).wrapContentHeight(Alignment.Top),
+                // 海报列顶部对齐 + 高度受限于行高，超出时轻微纵向滚动兜底，绝不把底部文字挤出屏幕
+                modifier = Modifier
+                    .width(260.dp)
+                    .fillMaxHeight()
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth()
+                        // 限制海报最大高度，把充足垂直空间留给下方片名/副标题信息区
+                        .height(190.dp)
                         .aspectRatio(2f / 3f)
                         .clip(RoundedCornerShape(10.dp))
                         .background(MaterialTheme.colorScheme.surfaceVariant),
@@ -1258,15 +1264,21 @@ private fun LeanbackVodSearchLineView(
                         url = item.poster,
                         contentDescription = item.name,
                         modifier = Modifier.fillMaxSize(),
-                        requestWidth = 260.dp,
+                        requestWidth = 128.dp,
                     )
                 }
-                Text(text = item.name, style = MaterialTheme.typography.titleMedium, maxLines = 2)
                 Text(
-                    text = "${item.year.ifBlank { "年份未知" }} · ${lineList.size} 条线路（按速率降序）",
+                    text = item.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "${item.identityLabel()} · 共 ${lineList.size} 条线路",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 if (item.description.isNotBlank()) {
                     Text(
