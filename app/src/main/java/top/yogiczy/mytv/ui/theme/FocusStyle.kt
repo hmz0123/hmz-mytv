@@ -8,12 +8,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.unit.dp
 
@@ -55,27 +52,22 @@ private fun Modifier.leanbackFocusDecoration(
 
     return this
         .scale(scale)
-        .clip(shape)
         .then(
-            if (focused && variant == LeanbackFocusVariant.FILL) {
-                Modifier.background(tokens.fill, shape)
+            if (focused) {
+                Modifier
+                    // 发光描边 + 亮色描边画在 clip 之外：外半圈不再被自身圆角削平；
+                    // 改用 border(shape) 让光晕跟随真实圆角（胶囊/圆角标签），
+                    // FILL 形态下其内半圈会被紧随其后的填充层盖住，不侵占内部文字空间。
+                    .border(tokens.glowWidth, tokens.glow.copy(alpha = 0.45f), shape)
+                    .border(tokens.outlineWidth, tokens.border, shape)
             } else {
                 Modifier
             }
         )
+        .clip(shape)
         .then(
-            if (focused) {
-                Modifier
-                    // 发光描边：半透明主色宽描边打底 + 亮色 2dp 细描边，API 26 也可用
-                    .drawBehind {
-                        val corner = 10.dp.toPx()
-                        drawRoundRect(
-                            color = tokens.glow.copy(alpha = 0.45f),
-                            cornerRadius = CornerRadius(corner, corner),
-                            style = Stroke(width = tokens.glowWidth.toPx()),
-                        )
-                    }
-                    .border(tokens.outlineWidth, tokens.border, shape)
+            if (focused && variant == LeanbackFocusVariant.FILL) {
+                Modifier.background(tokens.fill, shape)
             } else {
                 Modifier
             }

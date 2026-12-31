@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -47,6 +48,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import top.yogiczy.mytv.data.entities.VodEpisode
 import top.yogiczy.mytv.data.entities.VodPlayLine
 import top.yogiczy.mytv.data.entities.VodPlaybackProgress
@@ -131,6 +133,11 @@ fun LeanbackVodDetailScreen(
     var pendingResume by remember(item.uniqueKey) {
         mutableStateOf<Pair<VodPlaybackRequest, VodPlaybackProgress>?>(null)
     }
+
+    // 正在打开播放的目标（线路 / 分集下标）：条目内展示持久提示 + 防重复确认键
+    var openingInProgress by remember(item.uniqueKey) { mutableStateOf(false) }
+    var openingLineIndex by remember(item.uniqueKey) { mutableIntStateOf(-1) }
+    var openingEpisodeIndex by remember(item.uniqueKey) { mutableIntStateOf(-1) }
 
     // 上次观看记录（仅用于头部提示）：SP + JSON 读取放在 IO，避免主线程做解析
     var latestProgress by remember(item.uniqueKey) { mutableStateOf<VodPlaybackProgress?>(null) }
@@ -248,33 +255,64 @@ fun LeanbackVodDetailScreen(
     )
 
     /** 选中一集：有可用进度先询问，否则直接起播 */
-    fun selectEpisode(line: VodPlayLine, episode: VodEpisode, episodeIndex: Int) {        if (episode.url.isBlank()) {
+    fun selectEpisode(line: VodPlayLine, episode: VodEpisode, episodeIndex: Int) {
+        if (episode.url.isBlank()) {
             LeanbackToastState.I.showToast("「${episode.name}」暂无播放地址")
             return
         }
+        // 打开中再次按确定键直接忽略，避免重复起播/状态错乱
+        if (openingInProgress) return
 
         val request = buildRequest(line, episode, episodeIndex, startPositionMs = 0L)
+        val targetLineIndex = lineIndex.coerceAtLeast(0)
+        openingInProgress = true
+        openingLineIndex = targetLineIndex
+        openingEpisodeIndex = episodeIndex
+        // 即时反馈 + 被点选条目内持久提示：用户能分辨「正在打开」与「点击无反应」
+        LeanbackToastState.I.showToast(
+            "正在打开：${line.name.ifBlank { "线路${targetLineIndex + 1}" }} " +
+                    "${episode.name.ifBlank { "第${episodeIndex + 1}集" }}…"
+        )
 
-        // 进度读取（SP + JSON）放到 IO，主线程只负责弹窗与起播
+        // 进度读取（SP + JSON）放到 IO，主线程只负责弹窗与起播；读取强制 8 秒超时兜底
         coroutineScope.launch {
-            val progress = withContext(Dispatchers.IO) {
-                runCatching {
-                    VodLocalRecordRepository.getProgress(
-                        vodKey = item.uniqueKey,
-                        episodeKey = VodPlaybackProgress.episodeKeyOf(episode.name, episodeIndex),
+            try {
+                val progressResult = withTimeoutOrNull(Constants.VOD_DETAIL_TIMEOUT) {
+                    withContext(Dispatchers.IO) {
+                        runCatching {
+                            VodLocalRecordRepository.getProgress(
+                                vodKey = item.uniqueKey,
+                                episodeKey = VodPlaybackProgress.episodeKeyOf(episode.name, episodeIndex),
+                            )
+                        }
+                    }
+                }
+                val progress = progressResult?.getOrNull()
+                if (progressResult == null) {
+                    LeanbackToastState.I.showToast(
+                        "读取续播进度超时（${Constants.VOD_DETAIL_TIMEOUT / 1000} 秒），已从头播放"
                     )
-                }.getOrNull()
-            }
+                }
 
-            val resumable = progress?.isResumable(
-                minPositionMs = Constants.VOD_RESUME_MIN_POSITION,
-                tailMarginMs = Constants.VOD_RESUME_TAIL_MARGIN,
-            ) == true
+                val resumable = progress?.isResumable(
+                    minPositionMs = Constants.VOD_RESUME_MIN_POSITION,
+                    tailMarginMs = Constants.VOD_RESUME_TAIL_MARGIN,
+                ) == true
 
-            if (resumable && progress != null) {
-                pendingResume = request to progress
-            } else {
-                onPlayEpisode(request)
+                if (resumable && progress != null) {
+                    pendingResume = request to progress
+                } else {
+                    onPlayEpisode(request)
+                }
+            } catch (ex: CancellationException) {
+                throw ex
+            } catch (_: Exception) {
+                LeanbackToastState.I.showToast("打开播放失败，请重试或换一条线路")
+            } finally {
+                // 任何路径（成功/超时/异常）都必须复位「打开中」状态，杜绝确认键静默失效
+                openingInProgress = false
+                openingLineIndex = -1
+                openingEpisodeIndex = -1
             }
         }
     }
@@ -287,6 +325,8 @@ fun LeanbackVodDetailScreen(
      * 因此确认键一次即起播；线路没有可用分集时给出明确失败提示。
      */
     fun selectLine(line: VodPlayLine, index: Int) {
+        // 打开中再次点线路直接忽略，避免线路高亮被改掉但实际没有起播
+        if (openingInProgress) return
         lineIndex = index
 
         val episodeIndex = line.episodes.indexOfFirst { it.url.isNotBlank() }
@@ -394,7 +434,8 @@ fun LeanbackVodDetailScreen(
 
                 // 线路选择：同一部影片的不同来源/播放组，切换后分集列表随之切换
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    // 上下 4dp 留白：给线路标签焦点微缩放与发光描边预留空间
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
@@ -420,11 +461,16 @@ fun LeanbackVodDetailScreen(
                         )
                     }
 
-                    TvLazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TvLazyRow(
+                        // 上下 6dp 留白：避免聚焦微缩放后的标签被懒列表边界裁平
+                        contentPadding = PaddingValues(vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         rowItemsIndexed(lineList) { index, line ->
                             LeanbackVodLineChip(
                                 text = line.name.ifBlank { "线路${index + 1}" },
                                 selected = index == lineIndex,
+                                isOpening = openingInProgress && openingLineIndex == index,
                                 // 确认键一次即切到该线路并起播首集（无可用分集时明确提示）
                                 onSelect = { selectLine(line, index) },
                             )
@@ -493,7 +539,8 @@ fun LeanbackVodDetailScreen(
                                 tailMarginMs = Constants.VOD_RESUME_TAIL_MARGIN,
                             ) == true
                             LeanbackVodEpisodeItem(
-                                text = episode.name.ifBlank { "第${index + 1}集" },
+                                text = episode.name.ifBlank { "第${index + 1}集" } +
+                                        if (openingInProgress && openingEpisodeIndex == index) " · 正在打开…" else "",
                                 hasProgress = hasProgress,
                                 onSelect = { selectEpisode(currentLine, episode, index) },
                                 // 分集第一行按上要落到「站点不可用」明细行：
@@ -662,6 +709,7 @@ internal fun LeanbackVodLoadingCard(
 internal fun LeanbackVodLineChip(
     text: String,
     selected: Boolean,
+    isOpening: Boolean = false,
     onSelect: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -669,7 +717,8 @@ internal fun LeanbackVodLineChip(
 
     Box(
         modifier = modifier
-            .height(40.dp)
+            // 最小高度而非固定高度：系统字体放大时标签可自然撑开，不再上下裁切
+            .heightIn(min = 40.dp)
             .background(
                 if (selected) MaterialTheme.colorScheme.surfaceVariant
                 else MaterialTheme.colorScheme.surface,
@@ -679,11 +728,11 @@ internal fun LeanbackVodLineChip(
             .leanbackFocusHighlight(isFocused, RoundedCornerShape(50))
             .focusable()
             .handleLeanbackKeyEvents(diagTag = KEY_DIAG_LINE_CHIP, onSelect = onSelect)
-            .padding(horizontal = 14.dp),
+            .padding(horizontal = 14.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            text = text,
+            text = if (isOpening) "$text · 正在打开…" else text,
             style = MaterialTheme.typography.bodyMedium,
             color = leanbackFocusedContentColor(isFocused, MaterialTheme.colorScheme.onSurface),
             maxLines = 1,
@@ -707,7 +756,8 @@ internal fun LeanbackVodEpisodeItem(
 
     Box(
         modifier = modifier
-            .height(52.dp)
+            // 最小高度而非固定高度：字体放大时自然撑开，避免集名被上下裁切
+            .heightIn(min = 52.dp)
             .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(8.dp))
             .onFocusChanged { isFocused = it.isFocused }
             .leanbackFocusHighlight(isFocused, RoundedCornerShape(8.dp))
