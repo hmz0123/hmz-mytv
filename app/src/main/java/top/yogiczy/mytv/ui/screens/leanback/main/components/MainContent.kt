@@ -5,12 +5,17 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,6 +58,7 @@ import top.yogiczy.mytv.ui.screens.leanback.video.LeanbackVideoScreen
 import top.yogiczy.mytv.ui.screens.leanback.video.rememberLeanbackVideoPlayerState
 import top.yogiczy.mytv.ui.screens.leanback.vod.LeanbackVodEpisodePanel
 import top.yogiczy.mytv.ui.screens.leanback.vod.LeanbackVodPanNoticePanel
+import top.yogiczy.mytv.ui.screens.leanback.vod.LeanbackVodPauseBarOverlay
 import top.yogiczy.mytv.ui.screens.leanback.vod.LeanbackVodPlaybackFailedPanel
 import top.yogiczy.mytv.ui.screens.leanback.vod.LeanbackVodResolutionBadge
 import top.yogiczy.mytv.ui.screens.leanback.vod.LeanbackVodSearchScreen
@@ -140,6 +146,24 @@ fun LeanbackMainContent(
     }
 
     val focusRequester = remember { FocusRequester() }
+    // 点播暂停快捷操作栏：入口焦点锚点 + 是否已把焦点从视频根节点移入按钮栏
+    val pauseBarEntryFocusRequester = remember { FocusRequester() }
+    var isPauseBarFocused by remember { mutableStateOf(false) }
+    val isPauseOverlayVisible = mainContentState.isVodPlayback &&
+            mainContentState.isVodPaused &&
+            mainContentState.vodPauseBar != null &&
+            mainContentState.vodSeekInput.isEmpty() &&
+            !mainContentState.isVodPanelVisible &&
+            !mainContentState.isVodPlaybackFailed
+
+    /** 把焦点交回视频根节点（快捷键/暂停按钮栏消失或按返回退出按钮栏时调用） */
+    fun refocusVideoRoot() {
+        isPauseBarFocused = false
+        coroutineScope.launch {
+            withFrameNanos { }
+            runCatching { focusRequester.requestFocus() }
+        }
+    }
 
     /**
      * 退出点播并按来源返回
@@ -230,6 +254,11 @@ fun LeanbackMainContent(
                     exitVodToOrigin()
                 }
 
+                // 暂停快捷按钮栏聚焦时，返回键先退回视频根节点，再按一次才退出点播
+                mainContentState.isVodPlayback && isPauseBarFocused && isPauseOverlayVisible -> {
+                    refocusVideoRoot()
+                }
+
                 mainContentState.isVodPanelVisible -> mainContentState.isVodPanelVisible = false
                 mainContentState.isVodPlayback -> exitVodToOrigin()
                 mainContentState.isSettingsVisible -> mainContentState.isSettingsVisible = false
@@ -267,6 +296,21 @@ fun LeanbackMainContent(
             modifier = Modifier
                 .focusRequester(focusRequester)
                 .focusable()
+                // 点播暂停态按 ↓ 进入按钮栏：显式消费按键并移焦，避免同时触发“下一集”/默认焦点搜索
+                .onPreviewKeyEvent { event ->
+                    val nativeKey = event.nativeKeyEvent
+                    val isDownEnter = nativeKey.action == KeyEvent.ACTION_DOWN &&
+                            (nativeKey.keyCode == KeyEvent.KEYCODE_DPAD_DOWN ||
+                                    nativeKey.keyCode == KeyEvent.KEYCODE_CHANNEL_DOWN ||
+                                    nativeKey.keyCode == KeyEvent.KEYCODE_SYSTEM_NAVIGATION_DOWN)
+                    if (isPauseOverlayVisible && !isPauseBarFocused && isDownEnter) {
+                        mainContentState.stopVodSeekRepeat()
+                        runCatching { pauseBarEntryFocusRequester.requestFocus() }
+                        true
+                    } else {
+                        false
+                    }
+                }
                 // 「全部频道列表」入口：节目单(GUIDE) / 信息(INFO) / 红键(PROG_RED) 单击呼出左侧全部频道，
                 // 按下即生效；面板内再按一次同名键、或按返回键关闭
                 .handleLeanbackKeyEvents(
@@ -587,9 +631,54 @@ fun LeanbackMainContent(
                     modifier = Modifier.align(Alignment.TopStart).padding(start = 48.dp, top = 40.dp),
                 )
                 if (vodPauseBar != null) {
-                    LeanbackVodSeekBarOverlay(
+                    LeanbackVodPauseBarOverlay(
                         state = vodPauseBar,
-                        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 72.dp),
+                        request = mainContentState.vodRequest,
+                        speed = mainContentState.vodPlaybackSpeed,
+                        entryFocusRequester = pauseBarEntryFocusRequester,
+                        onResume = {
+                            mainContentState.toggleVodPlayback()
+                            refocusVideoRoot()
+                        },
+                        onOpenEpisodePanel = {
+                            isPauseBarFocused = false
+                            mainContentState.isVodPanelVisible = true
+                        },
+                        onPrevEpisode = {
+                            val request = mainContentState.vodRequest
+                            val canMove = request.hasMultipleEpisode && request.episodeIndex > 0
+                            mainContentState.changeVodEpisodeToPrev()
+                            if (canMove) refocusVideoRoot()
+                        },
+                        onNextEpisode = {
+                            val request = mainContentState.vodRequest
+                            val canMove = request.hasMultipleEpisode &&
+                                    request.episodeIndex < request.episodes.lastIndex
+                            mainContentState.changeVodEpisodeToNext()
+                            if (canMove) refocusVideoRoot()
+                        },
+                        onSwitchLine = {
+                            val request = mainContentState.vodRequest
+                            val nextLine = request.lines.firstOrNull { it.name != request.lineName }
+                            if (nextLine == null) {
+                                LeanbackToastState.I.showToast("当前只有这一条线路")
+                            } else {
+                                mainContentState.switchVodLine(nextLine)
+                                refocusVideoRoot()
+                            }
+                        },
+                        onCycleSpeed = { mainContentState.cycleVodPlaybackSpeed() },
+                        onSeekDigit = { digit ->
+                            mainContentState.inputVodSeekDigit(digit)
+                            refocusVideoRoot()
+                        },
+                        onExitBar = { refocusVideoRoot() },
+                        onBarFocusChanged = { isPauseBarFocused = it },
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(start = 32.dp, end = 32.dp, bottom = 72.dp)
+                            .widthIn(max = 860.dp)
+                            .fillMaxWidth(),
                     )
                 }
             }

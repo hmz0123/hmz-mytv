@@ -720,6 +720,23 @@ fun LeanbackVodSearchScreen(
         val item = line.item
         val lineLabel = item.apiName.ifBlank { "该线路" }
         val directUrl = sanitizePlayUrl(item.playUrl)
+        // 仅明确电影/单集才允许直链秒开；剧集或未知形态一律走流式解析补全分集与候选线路
+        val canFastDirectPlay = directUrl.isNotBlank() && VodMerger.isExplicitMovieOrSingle(item)
+        fun playDirect() {
+            lineSession?.restoreRequested = true
+            playVod(
+                VodPlaybackRequest(
+                    vodKey = VodPosterItem(name = item.name, year = item.year).uniqueKey,
+                    title = item.name,
+                    lineName = item.apiName,
+                    playUrl = directUrl,
+                    episodes = emptyList(),
+                    episodeIndex = 0,
+                    lines = emptyList(),
+                    pan = item.pan,
+                )
+            )
+        }
 
         playingLine = true
         loadingLineKey = vodLineKey(item)
@@ -752,21 +769,9 @@ fun LeanbackVodSearchScreen(
                 }
             }
             try {
-                // 自带有效直链：跳过网络解析，直接起播
-                if (directUrl.isNotBlank()) {
-                    lineSession?.restoreRequested = true
-                    playVod(
-                        VodPlaybackRequest(
-                            vodKey = VodPosterItem(name = item.name, year = item.year).uniqueKey,
-                            title = item.name,
-                            lineName = item.apiName,
-                            playUrl = directUrl,
-                            episodes = emptyList(),
-                            episodeIndex = 0,
-                            lines = emptyList(),
-                            pan = item.pan,
-                        )
-                    )
+                // 自带有效直链且明确为电影/单集：跳过网络解析，直接起播
+                if (canFastDirectPlay) {
+                    playDirect()
                     return@launch
                 }
 
@@ -788,6 +793,12 @@ fun LeanbackVodSearchScreen(
                     ).firstOrNull { snapshot -> snapshot.any { matchesLine(it, item) } }
                 }
                 if (matchedSnapshot == null) {
+                    // 解析超时/无匹配：只有直链有效时才降级用直链兜底（回到单集播放）
+                    if (directUrl.isNotBlank()) {
+                        LeanbackToastState.I.showToast("线路解析超时，已用直链起播（单集播放）")
+                        playDirect()
+                        return@launch
+                    }
                     LeanbackToastState.I.showToast(
                         "该线路解析超时（${Constants.VOD_SEARCH_TOTAL_TIMEOUT / 1000} 秒），已恢复，请在列表中选择其它线路"
                     )
@@ -821,7 +832,12 @@ fun LeanbackVodSearchScreen(
             } catch (ex: CancellationException) {
                 throw ex
             } catch (_: Exception) {
-                LeanbackToastState.I.showToast("线路解析失败，已恢复，可按确定重试或换一条线路")
+                if (directUrl.isNotBlank()) {
+                    LeanbackToastState.I.showToast("线路解析失败，已用直链起播（单集播放）")
+                    runCatching { playDirect() }
+                } else {
+                    LeanbackToastState.I.showToast("线路解析失败，已恢复，可按确定重试或换一条线路")
+                }
             } finally {
                 // 无论成功、超时还是异常都复位：避免 playingLine 卡死导致后续确认键静默无效
                 ticker.cancel()

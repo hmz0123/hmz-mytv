@@ -1,6 +1,8 @@
 package top.yogiczy.mytv.ui.screens.leanback.vod
 
+import android.view.KeyEvent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,14 +16,29 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import top.yogiczy.mytv.data.entities.VodPlaybackRequest
 import top.yogiczy.mytv.ui.screens.leanback.main.components.VodSeekBarState
 import top.yogiczy.mytv.ui.screens.leanback.main.components.formatDuration
+import top.yogiczy.mytv.ui.screens.leanback.main.components.formatSpeed
 import top.yogiczy.mytv.ui.theme.LeanbackTheme
+import top.yogiczy.mytv.ui.theme.leanbackFocusHighlight
+import top.yogiczy.mytv.ui.theme.leanbackFocusedContentColor
+import top.yogiczy.mytv.ui.utils.handleLeanbackKeyEvents
 
 /**
  * 点播快进/快退进度条浮层
@@ -106,6 +123,245 @@ fun LeanbackVodResolutionBadge(
             style = MaterialTheme.typography.titleMedium,
             color = MaterialTheme.colorScheme.onSurface,
         )
+    }
+}
+
+private data class VodShortcutItem(
+    val key: String,
+    val text: String,
+    val enabled: Boolean,
+    val action: () -> Unit,
+)
+
+/**
+ * 暂停进度条下方的遥控器快捷操作按钮
+ * 可聚焦但视觉置灰时仍可聚焦：确认键交给上层复用既有边界提示；焦点高亮统一走 leanbackFocusHighlight
+ */
+@Composable
+private fun LeanbackVodShortcutButton(
+    text: String,
+    enabled: Boolean,
+    focusRequester: FocusRequester,
+    onSelect: () -> Unit,
+    onFocused: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(10.dp)
+    val normalColor = if (enabled) {
+        MaterialTheme.colorScheme.onSurface
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+    }
+
+    Box(
+        modifier = modifier
+            .background(MaterialTheme.colorScheme.surfaceVariant, shape)
+            .focusRequester(focusRequester)
+            .onFocusChanged {
+                isFocused = it.isFocused
+                if (it.isFocused) onFocused()
+            }
+            .leanbackFocusHighlight(isFocused, shape)
+            .focusable()
+            .padding(horizontal = 16.dp, vertical = 9.dp)
+            .handleLeanbackKeyEvents(onSelect = onSelect),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.titleSmall,
+            color = leanbackFocusedContentColor(isFocused, normalColor),
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
+/**
+ * 点播暂停进度条 + 可聚焦快捷操作栏
+ *
+ * 焦点路由：
+ * - 暂停后焦点默认留在视频根节点，←→ 快进退、OK 继续播放、数字键跳分钟不变；
+ * - 根节点按 ↓ 进入按钮栏；栏内 ←→ 在按钮间移动（消费按键不触发快进退），OK 触发；
+ * - ↑ 或返回键先退回视频根节点；切集/换线/继续播放导致暂停条消失时由上层回焦视频根节点；
+ * - 菜单键打开选集面板、数字键输入分钟跳转在按钮栏聚焦时依然可用。
+ *
+ * 布局安全：卡片宽度由调用方 fillMaxWidth + widthIn(max) + 水平安全边距约束；
+ * 高度自适应内容，按钮行上下留白 ≥6dp，保证聚焦缩放/发光描边不被裁切，窄屏时说明文案省略。
+ */
+@Composable
+fun LeanbackVodPauseBarOverlay(
+    state: VodSeekBarState,
+    request: VodPlaybackRequest,
+    speed: Float,
+    entryFocusRequester: FocusRequester,
+    onResume: () -> Unit,
+    onOpenEpisodePanel: () -> Unit,
+    onPrevEpisode: () -> Unit,
+    onNextEpisode: () -> Unit,
+    onSwitchLine: () -> Unit,
+    onCycleSpeed: () -> Unit,
+    onSeekDigit: (Int) -> Unit,
+    onExitBar: () -> Unit,
+    onBarFocusChanged: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val progress = if (state.durationMs > 0) {
+        (state.positionMs.toFloat() / state.durationMs).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    val isMultiEpisode = request.hasMultipleEpisode
+    val canPrev = isMultiEpisode && request.episodeIndex > 0
+    val canNext = isMultiEpisode && request.episodeIndex < request.episodes.lastIndex
+    val hasAlternativeLine = request.lines.any { it.name != request.lineName }
+
+    val shortcuts = if (isMultiEpisode) {
+        listOf(
+            VodShortcutItem("resume", "继续播放", true, onResume),
+            VodShortcutItem("episodes", "选集", true, onOpenEpisodePanel),
+            VodShortcutItem("prev", "上一集", canPrev, onPrevEpisode),
+            VodShortcutItem("next", "下一集", canNext, onNextEpisode),
+            VodShortcutItem("speed", "倍速 ${formatSpeed(speed)}", true, onCycleSpeed),
+        )
+    } else {
+        listOf(
+            VodShortcutItem("resume", "继续播放", true, onResume),
+            VodShortcutItem("line", "切换线路", hasAlternativeLine, onSwitchLine),
+            VodShortcutItem("speed", "倍速 ${formatSpeed(speed)}", true, onCycleSpeed),
+        )
+    }
+
+    val entryKey = if (isMultiEpisode) "episodes" else "line"
+    val requesterCache = remember { mutableMapOf<String, FocusRequester>() }
+    val requesters = shortcuts.map { item ->
+        if (item.key == entryKey) entryFocusRequester
+        else requesterCache.getOrPut(item.key) { FocusRequester() }
+    }
+    var focusedIndex by remember { mutableStateOf(-1) }
+    val hintText = if (focusedIndex >= 0) {
+        "←→ 切换按钮 · ↑/返回 回到画面"
+    } else {
+        "↓ 操作栏 · ←→ 快进退 10秒 · 数字键跳分钟"
+    }
+    val navKeys = remember {
+        setOf(
+            KeyEvent.KEYCODE_DPAD_LEFT,
+            KeyEvent.KEYCODE_DPAD_RIGHT,
+            KeyEvent.KEYCODE_DPAD_UP,
+            KeyEvent.KEYCODE_DPAD_DOWN,
+        )
+    }
+
+    Box(
+        modifier = modifier
+            .onFocusChanged {
+                if (!it.hasFocus) {
+                    focusedIndex = -1
+                    onBarFocusChanged(false)
+                }
+            }
+            .onPreviewKeyEvent { event ->
+                val nativeKey = event.nativeKeyEvent
+                if (focusedIndex < 0 || nativeKey.keyCode !in navKeys) {
+                    return@onPreviewKeyEvent false
+                }
+                if (nativeKey.action == KeyEvent.ACTION_DOWN) {
+                    when (nativeKey.keyCode) {
+                        KeyEvent.KEYCODE_DPAD_LEFT -> {
+                            if (focusedIndex > 0) {
+                                runCatching { requesters[focusedIndex - 1].requestFocus() }
+                            }
+                        }
+
+                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                            if (focusedIndex < requesters.lastIndex) {
+                                runCatching { requesters[focusedIndex + 1].requestFocus() }
+                            }
+                        }
+
+                        KeyEvent.KEYCODE_DPAD_UP -> {
+                            focusedIndex = -1
+                            onExitBar()
+                        }
+                    }
+                }
+                true
+            }
+            .handleLeanbackKeyEvents(
+                onSettings = { onOpenEpisodePanel() },
+                onNumber = { onSeekDigit(it) },
+                diagTag = "vodPauseShortcutBar",
+            )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+                    shape = RoundedCornerShape(12.dp),
+                )
+                .padding(horizontal = 20.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = state.title ?: if (state.forward) "▶▶ 快进" else "◀◀ 快退",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = "${formatDuration(state.positionMs)} / ${formatDuration(state.durationMs)}",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+            LinearProgressIndicator(
+                progress = { progress },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(8.dp)
+                    .clip(RoundedCornerShape(4.dp)),
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f),
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                shortcuts.forEachIndexed { index, item ->
+                    LeanbackVodShortcutButton(
+                        text = item.text,
+                        enabled = item.enabled,
+                        focusRequester = requesters[index],
+                        onSelect = item.action,
+                        onFocused = {
+                            focusedIndex = index
+                            onBarFocusChanged(true)
+                        },
+                    )
+                }
+                Text(
+                    text = hintText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.End,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(start = 8.dp),
+                )
+            }
+        }
     }
 }
 

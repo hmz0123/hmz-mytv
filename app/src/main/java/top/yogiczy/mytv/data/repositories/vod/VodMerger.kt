@@ -190,6 +190,19 @@ object VodMerger {
         else -> VodForm.UNKNOWN
     }
 
+    /**
+     * 是否明确为电影或单集条目（纯函数，可单测）
+     *
+     * 搜索页线路直链秒开的判定：集数 1~2，或命中电影信号且不含多集/剧集信号才算明确；
+     * 含剧集信号或未知形态一律返回 false，交给详情解析补全分集，避免多集剧集走直链秒开丢分集
+     */
+    fun isExplicitMovieOrSingle(item: VodItem): Boolean {
+        val epCount = episodeCountOf(item.remarks)
+        if (epCount in 1..2) return true
+        if (epCount > 2 || seriesSignalRegex.containsMatchIn(item.remarks)) return false
+        return movieSignalRegex.containsMatchIn(item.remarks)
+    }
+
     /** 形态冲突：电影与多集剧不能合并；未知形态视为可合并 */
     private fun isFormConflict(a: VodForm, b: VodForm): Boolean =
         a != VodForm.UNKNOWN && b != VodForm.UNKNOWN && a != b

@@ -1,6 +1,7 @@
 package top.yogiczy.mytv.data.repositories.vod
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -228,5 +229,14 @@ class VodTargetSelectionTest {
         assertEquals(1, VodMerger.selectTargetCandidates(cards, "末代皇帝", "1987", "电影", limit = 1).size)
         assertEquals(2, VodMerger.selectTargetCandidates(cards, "末代皇帝", "1987", "电影", limit = 2).size)
         assertTrue(VodMerger.selectTargetCandidates(cards, "末代皇帝", "1987", "电影", limit = 0).isEmpty())
+    }
+
+    @Test
+    fun `只有明确电影或单集可走直链秒开 剧集与未知形态必须解析分集`() {
+        assertTrue(VodMerger.isExplicitMovieOrSingle(VodItem(name = "末代皇帝", remarks = "正片")))
+        assertTrue(VodMerger.isExplicitMovieOrSingle(VodItem(name = "末代皇帝", remarks = "全1集")))
+        assertFalse(VodMerger.isExplicitMovieOrSingle(VodItem(name = "末代皇帝", remarks = "全16集")))
+        assertFalse(VodMerger.isExplicitMovieOrSingle(VodItem(name = "末代皇帝", remarks = "更新至16集")))
+        assertFalse(VodMerger.isExplicitMovieOrSingle(VodItem(name = "末代皇帝", remarks = "HD")))
     }
 }
