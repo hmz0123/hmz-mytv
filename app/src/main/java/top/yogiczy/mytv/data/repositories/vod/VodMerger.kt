@@ -718,6 +718,10 @@ object VodMerger {
                 poster = main.poster,
                 remarks = main.remarks,
                 description = main.description,
+                // 评分取主条目；主条目无评分时回退组内首个有效评分线路
+                rating = main.rating.ifBlank {
+                    lines.firstOrNull { it.rating.isNotBlank() }?.rating.orEmpty()
+                },
                 lines = lines,
                 mergeKey = group.key,
                 contentType = contentTypeHint,

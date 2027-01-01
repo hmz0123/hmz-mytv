@@ -24,6 +24,9 @@ data class VodItem(
     /** 简介 */
     val description: String = "",
 
+    /** 评分展示串（如 "9.4"，无有效评分为空串）：来自采集站 vod_douban_score / vod_score */
+    val rating: String = "",
+
     /** 来源接口地址 */
     val apiUrl: String = "",
 
@@ -72,6 +75,9 @@ data class VodAggregatedItem(
 
     /** 简介 */
     val description: String = "",
+
+    /** 评分展示串（如 "9.4"，无有效评分为空串）：取自主条目或组内首个有效评分线路 */
+    val rating: String = "",
 
     /** 所有可用线路（每条线路对应一个点播源接口的条目） */
     val lines: List<VodItem> = emptyList(),

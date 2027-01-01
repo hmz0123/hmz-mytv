@@ -8,6 +8,7 @@ import top.yogiczy.mytv.data.entities.VodItem
 import top.yogiczy.mytv.data.entities.VodParseResult
 import top.yogiczy.mytv.data.entities.VodPlayLine
 import top.yogiczy.mytv.data.entities.VodSourceType
+import top.yogiczy.mytv.data.utils.VodRating
 import java.net.URLEncoder
 
 /**
@@ -141,6 +142,11 @@ class MacCmsVodParser : VodParser {
                 description = obj.textOrEmpty("vod_blurb")
                     .ifBlank { obj.textOrEmpty("vod_content") }
                     .stripHtml(),
+                // 评分辅助字段：优先 vod_douban_score，无效时回退 vod_score（过滤 0 / 0.0 等占位）
+                rating = VodRating.fromMacCms(
+                    doubanScore = obj.textOrEmpty("vod_douban_score"),
+                    score = obj.textOrEmpty("vod_score"),
+                ),
                 apiUrl = api.url,
                 apiName = api.name,
                 vodId = obj.textOrEmpty("vod_id"),

@@ -16,6 +16,7 @@ import okhttp3.Request
 import top.yogiczy.mytv.AppGlobal
 import top.yogiczy.mytv.data.entities.VodPosterItem
 import top.yogiczy.mytv.data.utils.Constants
+import top.yogiczy.mytv.data.utils.VodRating
 import top.yogiczy.mytv.utils.Logger
 import java.io.File
 import java.util.Locale
@@ -46,11 +47,6 @@ enum class DoubanChartCategory(
  */
 class DoubanRepository {
     private val log = Logger.create(javaClass.simpleName)
-
-    private val json = Json {
-        ignoreUnknownKeys = true
-        isLenient = true
-    }
 
     private val client by lazy {
         OkHttpClient.Builder()
@@ -126,44 +122,57 @@ class DoubanRepository {
     }
 
     /**
-     * 解析榜单 JSON：只提取「片名、年份、海报、简介」四个标准字段
+     * 解析榜单 JSON：提取「片名、年份、海报、简介、评分」五个展示字段
      * （外加由榜单分类透传的 contentType，用于详情页电影优先排序）
      * 任何字段缺失或类型变化都按空值处理，单条异常跳过，绝不抛出
      */
     private fun parseChartList(
         text: String,
         category: DoubanChartCategory,
-    ): List<VodPosterItem> = runCatching {
-        val root = json.parseToJsonElement(text).jsonObject
-        val itemArray = root["subject_collection_items"]?.jsonArray ?: return@runCatching emptyList()
+    ): List<VodPosterItem> = parseDoubanChartList(text, category)
+}
 
-        itemArray.mapNotNull { element ->
-            runCatching {
-                val obj = element.jsonObject
-                val name = obj.stringOrEmpty("title")
-                if (name.isBlank()) return@runCatching null
+/**
+ * 豆瓣榜单 JSON 纯解析（无 Android / 网络依赖，便于单测）
+ * 评分取自 rating.value（rating 可能为 null 或 0 分占位），无效时保留空串
+ */
+internal fun parseDoubanChartList(
+    text: String,
+    category: DoubanChartCategory,
+): List<VodPosterItem> = runCatching {
+    val root = doubanJson.parseToJsonElement(text).jsonObject
+    val itemArray = root["subject_collection_items"]?.jsonArray ?: return@runCatching emptyList()
 
-                val cardSubtitle = obj.stringOrEmpty("card_subtitle")
+    itemArray.mapNotNull { element ->
+        runCatching {
+            val obj = element.jsonObject
+            val name = obj.stringOrEmpty("title")
+            if (name.isBlank()) return@runCatching null
 
-                VodPosterItem(
-                    name = name,
-                    // year 字段偶尔缺失，退化为从 card_subtitle（如「2026 / 美国 / 剧情」）中取首個年份
-                    year = obj.stringOrEmpty("year").ifBlank { cardSubtitle.firstYear() },
-                    poster = obj.posterUrl(),
-                    // 简介优先 description，其次 comment（剧集简介），最后退回 info（类型/导演/主演摘要）
-                    description = obj.stringOrEmpty("description")
-                        .ifBlank { obj.stringOrEmpty("comment") }
-                        .ifBlank { obj.stringOrEmpty("info") }
-                        .trim(),
-                    // 内容类型由榜单分类决定：电影榜给「电影」，剧集榜给「剧集」
-                    contentType = category.contentType,
-                )
-            }.getOrNull()
-        }.distinctBy { it.uniqueKey }
-    }.getOrElse {
-        log.e("豆瓣榜单解析失败", it)
-        emptyList()
-    }
+            val cardSubtitle = obj.stringOrEmpty("card_subtitle")
+
+            VodPosterItem(
+                name = name,
+                // year 字段偶尔缺失，退化为从 card_subtitle（如「2026 / 美国 / 剧情」）中取首個年份
+                year = obj.stringOrEmpty("year").ifBlank { cardSubtitle.firstYear() },
+                poster = obj.posterUrl(),
+                // 简介优先 description，其次 comment（剧集简介），最后退回 info（类型/导演/主演摘要）
+                description = obj.stringOrEmpty("description")
+                    .ifBlank { obj.stringOrEmpty("comment") }
+                    .ifBlank { obj.stringOrEmpty("info") }
+                    .trim(),
+                // 内容类型由榜单分类决定：电影榜给「电影」，剧集榜给「剧集」
+                contentType = category.contentType,
+                // 评分为 null（暂无评分/尚未上映）或 0 分占位时不展示
+                rating = VodRating.fromDoubanRating(obj["rating"] as? JsonObject),
+            )
+        }.getOrNull()
+    }.distinctBy { it.uniqueKey }
+}.getOrElse { emptyList() }
+
+private val doubanJson = Json {
+    ignoreUnknownKeys = true
+    isLenient = true
 }
 
 /** 安全读取字符串字段：字段缺失或非字符串时返回空串 */

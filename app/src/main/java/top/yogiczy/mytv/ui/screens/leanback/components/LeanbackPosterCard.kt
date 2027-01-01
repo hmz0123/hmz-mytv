@@ -26,6 +26,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -34,7 +35,10 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import top.yogiczy.mytv.data.entities.VodPosterItem
@@ -97,6 +101,11 @@ fun LeanbackPosterCard(
                 contentDescription = item.name,
                 modifier = Modifier.fillMaxSize(),
             )
+            // 评分角标叠在海报左上角，不占布局空间、不挤压下方片名
+            LeanbackPosterRatingBadge(
+                rating = item.rating,
+                modifier = Modifier.align(Alignment.TopStart).padding(6.dp),
+            )
         }
 
         Text(
@@ -112,6 +121,35 @@ fun LeanbackPosterCard(
             text = subtitle?.takeIf { it.isNotBlank() } ?: item.year.ifBlank { "年份未知" },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+        )
+    }
+}
+
+/**
+ * 海报角落评分角标（★ 9.4）：微透明深色底 + 暖金色星标，不占布局空间；
+ * 评分为空（无有效评分）时不渲染，调用方负责定位（统一放左上角避开右上角线路数角标）
+ */
+@Composable
+fun LeanbackPosterRatingBadge(
+    rating: String,
+    modifier: Modifier = Modifier,
+) {
+    if (rating.isBlank()) return
+    val starColor = Color(0xFFFFC53D)
+
+    Box(
+        modifier = modifier
+            .background(Color.Black.copy(alpha = 0.62f), RoundedCornerShape(5.dp))
+            .padding(horizontal = 5.dp, vertical = 2.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = buildAnnotatedString {
+                withStyle(SpanStyle(color = starColor)) { append("★ ") }
+                withStyle(SpanStyle(color = Color.White)) { append(rating) }
+            },
+            style = MaterialTheme.typography.labelSmall,
             maxLines = 1,
         )
     }

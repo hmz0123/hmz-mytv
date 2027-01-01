@@ -66,6 +66,7 @@ import top.yogiczy.mytv.ui.rememberLeanbackChildPadding
 import top.yogiczy.mytv.ui.screens.leanback.components.LeanbackActionButton
 import top.yogiczy.mytv.ui.screens.leanback.components.LeanbackConfirmDialog
 import top.yogiczy.mytv.ui.screens.leanback.components.LeanbackPosterImage
+import top.yogiczy.mytv.ui.screens.leanback.components.LeanbackPosterRatingBadge
 import top.yogiczy.mytv.ui.screens.leanback.main.components.formatDuration
 import top.yogiczy.mytv.ui.screens.leanback.toast.LeanbackToastState
 import top.yogiczy.mytv.ui.theme.leanbackFocusHighlight
@@ -452,6 +453,11 @@ fun LeanbackVodDetailScreen(
                             contentDescription = item.name,
                             modifier = Modifier.fillMaxSize(),
                             requestWidth = 300.dp,
+                        )
+                        // 评分角标叠在海报左上角，不改动左栏布局
+                        LeanbackPosterRatingBadge(
+                            rating = item.rating,
+                            modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
                         )
                     }
 

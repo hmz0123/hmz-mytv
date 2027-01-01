@@ -32,6 +32,15 @@ data class VodPosterItem(
      * 避免搜一部电影却被同名电视剧线路霸屏。首页由豆瓣榜单分类（`DoubanChartCategory`）透传。
      */
     val contentType: String? = null,
+
+    /**
+     * 评分展示串（如 "9.4"，一位小数；无有效评分时为空串）
+     *
+     * 破例增加展示字段：仅用于海报角落角标，不参与 [uniqueKey] 计算与判重；
+     * 豆瓣榜单取自 rating.value（过滤 null / 0），采集站取自 vod_douban_score / vod_score。
+     * 带默认值，老版本 SP 中的收藏/历史 JSON 反序列化自动补空串，向后兼容。
+     */
+    val rating: String = "",
 ) {
     /**
      * 归并/去重/收藏判重唯一 Key：清洗后片名 + 年份

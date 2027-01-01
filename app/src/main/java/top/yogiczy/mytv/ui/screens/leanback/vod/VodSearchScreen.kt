@@ -96,6 +96,7 @@ import top.yogiczy.mytv.ui.theme.leanbackFocusOutline
 import top.yogiczy.mytv.ui.theme.leanbackFocusedContentColor
 import top.yogiczy.mytv.ui.screens.leanback.components.LeanbackPosterCard
 import top.yogiczy.mytv.ui.screens.leanback.components.LeanbackPosterImage
+import top.yogiczy.mytv.ui.screens.leanback.components.LeanbackPosterRatingBadge
 import top.yogiczy.mytv.ui.screens.leanback.home.LeanbackVodSearchLineSession
 import top.yogiczy.mytv.ui.screens.leanback.home.components.POSTER_WALL_COLUMNS
 import top.yogiczy.mytv.ui.screens.leanback.main.components.LeanbackBackInterceptor
@@ -114,6 +115,7 @@ private fun VodAggregatedItem.toFavoriteItem(): VodPosterItem = VodPosterItem(
     poster = poster,
     description = description,
     contentType = contentType,
+    rating = rating,
 )
 
 /** 搜索匹配模式：默认仅同名严格匹配，可手动切换为包含词模糊匹配 */
@@ -854,6 +856,7 @@ fun LeanbackVodSearchScreen(
             year = item.year,
             poster = item.poster,
             description = item.description,
+            rating = item.rating,
         )
         // 仅明确电影/单集才允许直链秒开；剧集或未知形态一律走流式解析补全分集与候选线路
         val canFastDirectPlay = directUrl.isNotBlank() && VodMerger.isExplicitMovieOrSingle(item)
@@ -1132,6 +1135,7 @@ fun LeanbackVodSearchScreen(
                                     LeanbackPosterCard(
                                         item = VodPosterItem(
                                             name = item.name, year = item.year, poster = item.poster,
+                                            rating = item.rating,
                                         ),
                                         focusRequester = when {
                                             // 从线路视图返回时精确还原到刚才点开的那张海报
@@ -1507,6 +1511,11 @@ private fun LeanbackVodSearchLineView(
                         contentDescription = item.name,
                         modifier = Modifier.fillMaxSize(),
                         requestWidth = 128.dp,
+                    )
+                    // 评分角标叠在海报左上角（与右上角「线路数」角标错开）
+                    LeanbackPosterRatingBadge(
+                        rating = item.rating,
+                        modifier = Modifier.align(Alignment.TopStart).padding(5.dp),
                     )
                 }
                 Text(

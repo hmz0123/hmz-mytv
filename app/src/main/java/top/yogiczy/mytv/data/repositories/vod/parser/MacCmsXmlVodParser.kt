@@ -7,6 +7,7 @@ import top.yogiczy.mytv.data.entities.VodItem
 import top.yogiczy.mytv.data.entities.VodParseResult
 import top.yogiczy.mytv.data.entities.VodPlayLine
 import top.yogiczy.mytv.data.entities.VodSourceType
+import top.yogiczy.mytv.data.utils.VodRating
 import java.io.StringReader
 import java.net.URLEncoder
 
@@ -118,6 +119,11 @@ class MacCmsXmlVodParser : VodParser {
                             poster = current["pic"].orEmpty(),
                             remarks = current["note"].orEmpty(),
                             description = current["des"].orEmpty().stripHtml(),
+                            // 评分辅助字段：XML 节点名与 JSON 字段一致（去掉 vod_ 前缀）
+                            rating = VodRating.fromMacCms(
+                                doubanScore = current["douban_score"],
+                                score = current["score"],
+                            ),
                             apiUrl = api.url,
                             apiName = api.name,
                             vodId = current["id"].orEmpty(),
@@ -139,7 +145,7 @@ class MacCmsXmlVodParser : VodParser {
     }.getOrDefault(emptyList())
 
     /** 需要读取文本的 video 子节点 */
-    private val fieldTags = setOf("id", "name", "year", "pic", "note", "des", "dd")
+    private val fieldTags = setOf("id", "name", "year", "pic", "note", "des", "dd", "score", "douban_score")
 
     /**
      * 解析 XML 详情为「线路 + 分集」
