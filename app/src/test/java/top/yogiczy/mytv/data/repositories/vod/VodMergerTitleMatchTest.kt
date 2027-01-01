@@ -104,4 +104,25 @@ class VodMergerTitleMatchTest {
         // 括号内是纯画质噪声时才删除
         assertEquals(base, VodMerger.buildKey("流浪地球(HD)", ""))
     }
+
+    @Test
+    fun `严格同名匹配保留括号年份与画质后缀 剔除杂片与衍生身份词`() {
+        listOf(
+            "狂飙",
+            "《狂飙》",
+            "狂飙(2023)",
+            "狂飙（2023年）",
+            "狂飙(2023) 4K",
+            "狂飙（2023）国语",
+        ).forEach { name ->
+            assertTrue("严格模式应命中：$name", VodMerger.isStrictTitleMatch(name, "狂飙"))
+            assertTrue("严格模式应命中：$name", VodMerger.isStrictTitleMatch(name, "狂飙(2023)"))
+        }
+
+        listOf("狂飙支队", "狂飙飞车", "狂飙 第一季", "狂飙 番外", "狂飙 特别篇").forEach { name ->
+            assertFalse("严格模式应排除：$name", VodMerger.isStrictTitleMatch(name, "狂飙"))
+            // 包含词模式仍保留原有模糊召回
+            assertTrue("包含词模式应召回：$name", VodMerger.isTitleMatch(name, "狂飙"))
+        }
+    }
 }

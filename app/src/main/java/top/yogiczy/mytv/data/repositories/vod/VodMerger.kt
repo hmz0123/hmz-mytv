@@ -40,6 +40,11 @@ object VodMerger {
     /** 空白、标点与符号：归并比对时全部剔除 */
     private val punctuationRegex = Regex("[\\s\\p{P}\\p{S}]+")
 
+    /** 括号内纯年份（含可选「年」）：严格同名匹配前先剥离，避免 (2023) 阻塞后续后缀清洗 */
+    private val bracketYearRegex = Regex("[（(\\[【]\\s*(?:19\\d{2}|20\\d{2})\\s*年?\\s*[）)\\]】]")
+
+    private fun stripBracketYear(name: String): String = bracketYearRegex.replace(name, "")
+
     /** 季数身份归一：第2季 / 第二季 / Season 2 / S2 统一成「季2」，避免同季拆卡 */
     private val digitSeasonRegex = Regex("第(\\d+)季")
     private val chineseSeasonRegex = Regex("第([一二三四五六七八九十百]+)季")
@@ -150,6 +155,20 @@ object VodMerger {
         return cleanItem == cleanKeyword ||
                 cleanItem.contains(cleanKeyword) ||
                 cleanKeyword.contains(cleanItem)
+    }
+
+    /**
+     * 严格同名匹配（纯函数，可单测）
+     *
+     * 清洗书名号 / 括号年份 / 画质语言后缀后与关键词完全一致才算匹配：
+     * 搜「狂飙」保留《狂飙》《狂飙(2023)》《狂飙(2023) 4K》，剔除《狂飙支队》《狂飙 第一季》等衍生/异身份片名。
+     * 额外剥离括号年份只在匹配时生效，不改变归并使用的 [cleanName] 语义。
+     */
+    fun isStrictTitleMatch(name: String, keyword: String): Boolean {
+        val cleanKeyword = cleanName(stripBracketYear(keyword))
+        val cleanItem = cleanName(stripBracketYear(name))
+        if (cleanKeyword.isEmpty() || cleanItem.isEmpty()) return false
+        return cleanItem == cleanKeyword
     }
 
     /**

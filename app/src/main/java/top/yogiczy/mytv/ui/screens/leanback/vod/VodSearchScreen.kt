@@ -105,6 +105,12 @@ import top.yogiczy.mytv.ui.utils.handleLeanbackKeyEvents
 private fun vodLineKey(item: VodItem): String =
     "${item.apiUrl}|${item.apiName}|${item.vodId}|${item.playUrl}"
 
+/** 搜索匹配模式：默认仅同名严格匹配，可手动切换为包含词模糊匹配 */
+private enum class VodSearchMatchMode(val label: String) {
+    STRICT("仅同名"),
+    CONTAINS("包含词"),
+}
+
 /** 纯字母/数字关键词：采集站只按中文片名检索，这类输入需要联想引导 */
 private fun String.isLatinInput(): Boolean =
     isNotBlank() && all { it.isDigit() || it in 'a'..'z' || it in 'A'..'Z' }
@@ -192,6 +198,10 @@ fun LeanbackVodSearchScreen(
     var keyword by remember { mutableStateOf(initialKeyword) }
     var searching by remember { mutableStateOf(false) }
     var resultList by remember { mutableStateOf<List<VodAggregatedItem>>(emptyList()) }
+    // 最近一次未过滤的全量聚合结果：切换匹配模式时本地零延迟重算，不发额外网络请求
+    var allAggregated by remember { mutableStateOf<List<VodAggregatedItem>>(emptyList()) }
+    // 每次新进入搜索页默认仅同名严格匹配；用户可手动切换包含词
+    var matchMode by remember { mutableStateOf(VodSearchMatchMode.STRICT) }
     var selectedItem by remember { mutableStateOf<VodAggregatedItem?>(null) }
     var lineList by remember { mutableStateOf<List<VodLineSpeed>>(emptyList()) }
     var testing by remember { mutableStateOf(false) }
@@ -223,6 +233,8 @@ fun LeanbackVodSearchScreen(
     // 焦点锚点：输入框 / 顶部搜索按钮（兜底）/ 内容区首个可点标签 / 首张海报 / 首条线路
     val inputFocusRequester = remember { FocusRequester() }
     val searchButtonFocusRequester = remember { FocusRequester() }
+    val matchModeFocusRequester = remember { FocusRequester() }
+    val emptySwitchFocusRequester = remember { FocusRequester() }
     val firstChipFocusRequester = remember { FocusRequester() }
     val firstResultFocusRequester = remember { FocusRequester() }
     val firstLineFocusRequester = remember { FocusRequester() }
@@ -355,11 +367,22 @@ fun LeanbackVodSearchScreen(
     }
     BackHandler(enabled = lineViewKey != null) { backToPosters() }
 
+    /** 严格模式下原始聚合结果里按包含词可命中的数量（用于空态快捷切换入口） */
+    fun containsCandidateCount(): Int {
+        if (matchMode != VodSearchMatchMode.STRICT) return 0
+        val kw = searchingKeyword
+        if (kw.isBlank() || kw.any { it.code > 127 }.not()) return 0
+        return allAggregated.count { VodMerger.isTitleMatch(it.name, kw) }
+    }
+
     /** 输入法收起后的焦点落点：内容区无任何可用项时兜底回顶部「搜索」按钮 */
     fun focusRestoreTarget(): FocusRequester = when {
         lineViewKey != null && lineList.isNotEmpty() -> firstLineFocusRequester
         lineViewKey != null -> lineViewBackFocusRequester
         searchStarted && resultList.isNotEmpty() -> firstResultFocusRequester
+        // 严格模式 0 条但包含词仍有候选：焦点落到空态快捷切换按钮
+        searchStarted && !searching && resultList.isEmpty() && containsCandidateCount() > 0 ->
+            emptySwitchFocusRequester
         // 搜索态只渲染联想词行，未搜索态才渲染历史行：按当前实际挂载的节点选锚点
         searchStarted && suggestionList.isNotEmpty() -> firstChipFocusRequester
         !searchStarted && (historyList.isNotEmpty() || suggestionList.isNotEmpty()) ->
@@ -500,6 +523,67 @@ fun LeanbackVodSearchScreen(
         return hasHint && keywordNow == initialKeyword.trim()
     }
 
+    /** 按当前匹配模式过滤并排序原始聚合结果：纯字母输入沿用既不过滤、只排序的行为 */
+    fun buildFilteredList(
+        rawList: List<VodAggregatedItem>,
+        keywordNow: String,
+        mode: VodSearchMatchMode,
+    ): List<VodAggregatedItem> {
+        val matched = if (keywordNow.any { it.code > 127 }) {
+            when (mode) {
+                VodSearchMatchMode.STRICT ->
+                    rawList.filter { VodMerger.isStrictTitleMatch(it.name, keywordNow) }
+                VodSearchMatchMode.CONTAINS ->
+                    rawList.filter { VodMerger.isTitleMatch(it.name, keywordNow) }
+            }
+        } else {
+            rawList
+        }
+        return VodMerger.sortByRelevance(matched, keywordNow).let { sorted ->
+            // 从详情页带目标年份/形态进来时：保留全部卡片，只把双重匹配的卡片置顶
+            if (targetHintApplicable(keywordNow)) {
+                VodMerger.sortByTargetMatch(sorted, targetYear, targetContentType)
+            } else {
+                sorted
+            }
+        }
+    }
+
+    /** 切换匹配模式：用保存的原始聚合快照本地零延迟重算结果，不发网络请求 */
+    fun applyMatchMode(newMode: VodSearchMatchMode, focusFirstResult: Boolean = false) {
+        if (newMode == matchMode) return
+        matchMode = newMode
+        val kw = searchingKeyword
+        if (kw.isBlank()) {
+            LeanbackToastState.I.showToast("已切换为「${newMode.label}」匹配")
+            return
+        }
+        val recomputed = buildFilteredList(allAggregated, kw, newMode)
+        resultList = recomputed
+
+        val selectedKey = selectedItem?.stableKey
+        val refreshedSelected = selectedKey?.let { key -> recomputed.firstOrNull { it.stableKey == key } }
+        if (refreshedSelected != null) {
+            selectedItem = refreshedSelected
+            lineList = mergeLineSpeedList(lineList, refreshedSelected.lines, refreshedSelected.year)
+        } else {
+            selectedItem = null
+            lineList = emptyList()
+            recomputed.firstOrNull()?.let { selectItem(it) }
+        }
+
+        if (focusFirstResult && recomputed.isNotEmpty()) {
+            hasAutoFocusedResult = true
+            focusResultList = true
+        }
+        val message = if (recomputed.isEmpty()) {
+            "已切换为「${newMode.label}」匹配：暂无结果"
+        } else {
+            "已切换为「${newMode.label}」匹配：找到 ${recomputed.size} 条结果"
+        }
+        LeanbackToastState.I.showToast(message)
+    }
+
     fun search(keywordOverride: String? = null) {
         val typedKeyword = (keywordOverride ?: keyword).trim()
         if (typedKeyword.isEmpty()) {
@@ -530,6 +614,7 @@ fun LeanbackVodSearchScreen(
         lineViewKey = null
         restorePosterKey = null
         resultList = emptyList()
+        allAggregated = emptyList()
         selectedItem = null
         lineList = emptyList()
         hasAutoFocusedResult = false
@@ -556,24 +641,10 @@ fun LeanbackVodSearchScreen(
             try {
                 vodRepository.searchVodListAggregatedFlow(searchKeyword).collect { partial ->
                     rawCount = partial.size
-
-                    // 中文片名（海报墙/详情页带进来的）必须严格按片名过滤：
-                    // 采集站在关键词无命中时常常返回「站内最新」的默认片单，不过滤就会出现
-                    // 每次搜索都一模一样、且与目标影片无关的固定内容。
-                    // 拼音/字母输入无法与中文片名比对，只做相关度排序，保留源返回结果。
-                    val matched = if (searchKeyword.any { it.code > 127 }) {
-                        partial.filter { VodMerger.isTitleMatch(it.name, searchKeyword) }
-                    } else {
-                        partial
-                    }
-                    resultList = VodMerger.sortByRelevance(matched, searchKeyword).let { sorted ->
-                        // 从详情页带目标年份/形态进来时：保留全部卡片，只把双重匹配的卡片置顶
-                        if (targetHintApplicable(searchKeyword)) {
-                            VodMerger.sortByTargetMatch(sorted, targetYear, targetContentType)
-                        } else {
-                            sorted
-                        }
-                    }
+                    // 保存未过滤全量快照，供模式切换本地零延迟重算；结果按当前匹配模式过滤
+                    allAggregated = partial
+                    val filtered = buildFilteredList(partial, searchKeyword, matchMode)
+                    resultList = filtered
 
                     // 增量刷新不能打断用户：选中项按「清洗片名 + 年份」保留，
                     // 右侧线路只追加新到的、不重排已有线路，保证焦点与测速结果都不丢
@@ -607,9 +678,11 @@ fun LeanbackVodSearchScreen(
                     if (resultList.isEmpty()) {
                         selectedItem = null
                         lineList = emptyList()
-                        // 空态也要保证遥控器有落点：优先上方联想词，否则回到顶部搜索按钮
+                        // 空态也要保证遥控器有落点：严格模式有包含候选时优先落快捷切换按钮，其次联想词，最后搜索按钮
                         if (!imeVisible) {
-                            if (suggestionList.isNotEmpty()) {
+                            if (containsCandidateCount() > 0) {
+                                pendingFocusRestore = true
+                            } else if (suggestionList.isNotEmpty()) {
                                 pendingFocusRestore = true
                             } else {
                                 requestFocusWithRetry(searchButtonFocusRequester)
@@ -890,6 +963,9 @@ fun LeanbackVodSearchScreen(
                         lineViewKey = null
                         restorePosterKey = null
                         resultList = emptyList()
+                        allAggregated = emptyList()
+                        searchingKeyword = ""
+                        hasAutoFocusedResult = false
                         selectedItem = null
                         lineList = emptyList()
                         searchJob?.cancel()
@@ -903,6 +979,23 @@ fun LeanbackVodSearchScreen(
                     focusRequester = searchButtonFocusRequester,
                     onSelect = { search() },
                 )
+                // 匹配模式两态开关：线路视图下隐藏，避免切换后选中卡片消失破坏当前视图
+                if (lineViewKey == null) {
+                    LeanbackVodSearchChip(
+                        text = matchMode.label,
+                        modifier = Modifier.width(150.dp).height(52.dp),
+                        focusRequester = matchModeFocusRequester,
+                        left = searchButtonFocusRequester,
+                        onSelect = {
+                            val nextMode = if (matchMode == VodSearchMatchMode.STRICT) {
+                                VodSearchMatchMode.CONTAINS
+                            } else {
+                                VodSearchMatchMode.STRICT
+                            }
+                            applyMatchMode(nextMode)
+                        },
+                    )
+                }
             }
 
             val lineViewItem = selectedItem?.takeIf { lineViewKey != null }
@@ -938,7 +1031,8 @@ fun LeanbackVodSearchScreen(
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     Column(modifier = Modifier.fillMaxSize()) {
                         Text(
-                            text = "搜索结果（${resultList.size} 部${if (searching) "，持续到达中…" else ""}）",
+                            text = "搜索结果（${resultList.size} 部 · ${matchMode.label}" +
+                                    "${if (searching) "，持续到达中…" else ""}）",
                             style = MaterialTheme.typography.titleSmall,
                         )
                         TvLazyVerticalGrid(
@@ -1013,18 +1107,36 @@ fun LeanbackVodSearchScreen(
                                 )
                                 .padding(horizontal = 24.dp, vertical = 16.dp),
                         ) {
-                            Text(
-                                text = when {
-                                    searching -> "搜索中…任一接口返回即先展示，可稍候或直接选片"
-                                    searchingKeyword.isLatinInput() -> LATIN_EMPTY_HINT
-                                    keyword.isNotBlank() ->
-                                        "未搜到与《${keyword.trim()}》匹配的片名（无关结果已过滤），可改关键词再搜"
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Text(
+                                    text = when {
+                                        searching -> "搜索中…任一接口返回即先展示，可稍候或直接选片"
+                                        searchingKeyword.isLatinInput() -> LATIN_EMPTY_HINT
+                                        keyword.isNotBlank() && matchMode == VodSearchMatchMode.STRICT ->
+                                            "仅同名未找到《${keyword.trim()}》，可切换包含匹配或换关键词"
 
-                                    else -> "暂无结果，输入关键词后按「搜索」"
-                                },
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                                        keyword.isNotBlank() ->
+                                            "未搜到与《${keyword.trim()}》匹配的片名（无关结果已过滤），可改关键词再搜"
+
+                                        else -> "暂无结果，输入关键词后按「搜索」"
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                val containsCount = containsCandidateCount()
+                                if (searchStarted && !searching && resultList.isEmpty() &&
+                                    matchMode == VodSearchMatchMode.STRICT && containsCount > 0
+                                ) {
+                                    LeanbackVodSearchChip(
+                                        text = "切换为包含匹配查看相关结果（$containsCount 条）",
+                                        focusRequester = emptySwitchFocusRequester,
+                                        onSelect = { applyMatchMode(VodSearchMatchMode.CONTAINS, focusFirstResult = true) },
+                                    )
+                                }
+                            }
                         }
                     }
                 }

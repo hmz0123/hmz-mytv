@@ -254,12 +254,15 @@ fun LeanbackMainContent(
                     exitVodToOrigin()
                 }
 
-                // 暂停快捷按钮栏聚焦时，返回键先退回视频根节点，再按一次才退出点播
-                mainContentState.isVodPlayback && isPauseBarFocused && isPauseOverlayVisible -> {
+                mainContentState.isVodPanelVisible -> mainContentState.isVodPanelVisible = false
+
+                // 点播暂停且暂停条显示中：返回键先取消暂停、隐藏暂停条并恢复播放（焦点在画面或按钮栏一致）
+                mainContentState.isVodPlayback && mainContentState.isVodPaused && isPauseOverlayVisible -> {
+                    isPauseBarFocused = false
+                    mainContentState.toggleVodPlayback()
                     refocusVideoRoot()
                 }
 
-                mainContentState.isVodPanelVisible -> mainContentState.isVodPanelVisible = false
                 mainContentState.isVodPlayback -> exitVodToOrigin()
                 mainContentState.isSettingsVisible -> mainContentState.isSettingsVisible = false
                 mainContentState.isVodSearchVisible -> {
