@@ -27,7 +27,6 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -164,7 +163,7 @@ private fun LeanbackVodShortcutButton(
             }
             .leanbackFocusHighlight(isFocused, shape)
             .focusable()
-            .padding(horizontal = 16.dp, vertical = 9.dp)
+            .padding(horizontal = 12.dp, vertical = 7.dp)
             .handleLeanbackKeyEvents(onSelect = onSelect),
         contentAlignment = Alignment.Center,
     ) {
@@ -335,7 +334,7 @@ fun LeanbackVodPauseBarOverlay(
                     .fillMaxWidth()
                     .padding(vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 shortcuts.forEachIndexed { index, item ->
                     LeanbackVodShortcutButton(
@@ -349,18 +348,16 @@ fun LeanbackVodPauseBarOverlay(
                         },
                     )
                 }
-                Text(
-                    text = hintText,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.End,
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(start = 8.dp),
-                )
             }
+            // 动态操作提示独立一行置于按钮下方，不与按钮争抢宽度
+            Text(
+                text = hintText,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
     }
 }

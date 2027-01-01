@@ -105,11 +105,6 @@ import top.yogiczy.mytv.ui.utils.handleLeanbackKeyEvents
 private fun vodLineKey(item: VodItem): String =
     "${item.apiUrl}|${item.apiName}|${item.vodId}|${item.playUrl}"
 
-/** 判断某条播放组是否对应当前点击的线路（按来源名 / 接口地址匹配，与一次性解析口径一致） */
-private fun matchesLine(playLine: VodPlayLine, item: VodItem): Boolean =
-    playLine.name.contains(item.apiName, ignoreCase = true) ||
-            playLine.name.contains(item.apiUrl, ignoreCase = true)
-
 /** 纯字母/数字关键词：采集站只按中文片名检索，这类输入需要联想引导 */
 private fun String.isLatinInput(): Boolean =
     isNotBlank() && all { it.isDigit() || it in 'a'..'z' || it in 'A'..'Z' }
@@ -722,6 +717,8 @@ fun LeanbackVodSearchScreen(
         val directUrl = sanitizePlayUrl(item.playUrl)
         // 仅明确电影/单集才允许直链秒开；剧集或未知形态一律走流式解析补全分集与候选线路
         val canFastDirectPlay = directUrl.isNotBlank() && VodMerger.isExplicitMovieOrSingle(item)
+        // 完整链路预算：聚合搜索（15s）+ 详情解析（20s）+ 余量；避免刚搜完就被 15s 外层预算掐断
+        val overallBudgetMs = Constants.VOD_SEARCH_TOTAL_TIMEOUT + Constants.VOD_DETAIL_TOTAL_BUDGET + 2000L
         fun playDirect() {
             lineSession?.restoreRequested = true
             playVod(
@@ -752,9 +749,7 @@ fun LeanbackVodSearchScreen(
 
         // 持久解析提示：固定 id 每秒原地刷新，贯穿整个解析直到起播/失败/超时才被结果 Toast 替换
         val loadingToastId = "vod-line-loading"
-        val loadingDuration = LeanbackToastProperty.Duration.Custom(
-            (Constants.VOD_SEARCH_TOTAL_TIMEOUT + 1500L).toInt()
-        )
+        val loadingDuration = LeanbackToastProperty.Duration.Custom((overallBudgetMs + 1500L).toInt())
         LeanbackToastState.I.showToast("正在解析线路：$lineLabel · 已等待 0 秒", loadingDuration, loadingToastId)
 
         coroutineScope.launch {
@@ -785,27 +780,26 @@ fun LeanbackVodSearchScreen(
                         VodMerger.VodForm.SERIES -> "剧集"
                         VodMerger.VodForm.UNKNOWN -> null
                     }
-                val matchedSnapshot = withTimeoutOrNull(Constants.VOD_SEARCH_TOTAL_TIMEOUT) {
+                val matchedSnapshot = withTimeoutOrNull(overallBudgetMs) {
                     vodRepository.getVodPlayLinesFlow(
                         item.name,
                         contentType = contentTypeHint,
                         targetYear = item.year,
-                    ).firstOrNull { snapshot -> snapshot.any { matchesLine(it, item) } }
+                    ).firstOrNull { snapshot -> VodMerger.pickMatchedPlayLine(snapshot, item) != null }
                 }
                 if (matchedSnapshot == null) {
-                    // 解析超时/无匹配：只有直链有效时才降级用直链兜底（回到单集播放）
-                    if (directUrl.isNotBlank()) {
-                        LeanbackToastState.I.showToast("线路解析超时，已用直链起播（单集播放）")
-                        playDirect()
-                        return@launch
-                    }
+                    // 剧集/未知形态不再静默降级直链单集：明确提示超时并停留在测速线路列表可重试
                     LeanbackToastState.I.showToast(
-                        "该线路解析超时（${Constants.VOD_SEARCH_TOTAL_TIMEOUT / 1000} 秒），已恢复，请在列表中选择其它线路"
+                        "分集解析超时（${overallBudgetMs / 1000} 秒），请重试或选择其它线路"
                     )
                     return@launch
                 }
 
-                val matchedLine = matchedSnapshot.first { matchesLine(it, item) }
+                val matchedLine = VodMerger.pickMatchedPlayLine(matchedSnapshot, item)
+                if (matchedLine == null) {
+                    LeanbackToastState.I.showToast("分集解析失败，请重试或选择其它线路")
+                    return@launch
+                }
                 val episodes = matchedLine.episodes
                 val playUrl = sanitizePlayUrl(episodes.firstOrNull { it.url.isNotBlank() }?.url.orEmpty())
                 if (playUrl.isBlank()) {
@@ -832,12 +826,8 @@ fun LeanbackVodSearchScreen(
             } catch (ex: CancellationException) {
                 throw ex
             } catch (_: Exception) {
-                if (directUrl.isNotBlank()) {
-                    LeanbackToastState.I.showToast("线路解析失败，已用直链起播（单集播放）")
-                    runCatching { playDirect() }
-                } else {
-                    LeanbackToastState.I.showToast("线路解析失败，已恢复，可按确定重试或换一条线路")
-                }
+                // 解析异常同样不静默降级为单集播放，明确提示并保留测速线路列表供重试
+                LeanbackToastState.I.showToast("分集解析失败，请重试或选择其它线路")
             } finally {
                 // 无论成功、超时还是异常都复位：避免 playingLine 卡死导致后续确认键静默无效
                 ticker.cancel()

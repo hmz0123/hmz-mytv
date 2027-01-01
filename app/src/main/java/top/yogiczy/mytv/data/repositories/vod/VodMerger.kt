@@ -2,6 +2,7 @@ package top.yogiczy.mytv.data.repositories.vod
 
 import top.yogiczy.mytv.data.entities.VodAggregatedItem
 import top.yogiczy.mytv.data.entities.VodItem
+import top.yogiczy.mytv.data.entities.VodPlayLine
 import top.yogiczy.mytv.data.utils.VodTitleYearNormalizer
 
 /**
@@ -180,6 +181,12 @@ object VodMerger {
     /** 集数提示：从 remarks 提取「全50集 / 共30集 / 更新至12集 / 第12集」 */
     private val episodeCountRegex = Regex("(?:全|共|更新至|第)?(\\d+)[集期]")
 
+    /** 完整集数信号：全N集 / 共N集 */
+    private val completeEpisodeRegex = Regex("(?:全|共)(\\d+)[集期]")
+
+    /** 更新进度信号：更新至N集 / 更新至第N集 */
+    private val updatingEpisodeRegex = Regex("更新至(?:第)?(\\d+)[集期]")
+
     private fun episodeCountOf(remarks: String): Int =
         episodeCountRegex.findAll(remarks).mapNotNull { it.groupValues[1].toIntOrNull() }.maxOrNull() ?: 0
 
@@ -201,6 +208,58 @@ object VodMerger {
         if (epCount in 1..2) return true
         if (epCount > 2 || seriesSignalRegex.containsMatchIn(item.remarks)) return false
         return movieSignalRegex.containsMatchIn(item.remarks)
+    }
+
+    /**
+     * 同源多播放组匹配（纯函数，可单测）
+     *
+     * 一条来源线路的详情接口可能解析出多个播放组（如 1 集预告组 + 8 集主组），
+     * 播放组名称都包含同一来源名，不能直接取首条；优先备注集数精确匹配，其次分集数最多，平手保持原顺序
+     */
+    fun pickMatchedPlayLine(playLines: List<VodPlayLine>, item: VodItem): VodPlayLine? {
+        val matched = playLines.filter { playLine ->
+            (item.apiName.isNotBlank() && playLine.name.contains(item.apiName, ignoreCase = true)) ||
+                    (item.apiUrl.isNotBlank() && playLine.name.contains(item.apiUrl, ignoreCase = true))
+        }
+        if (matched.isEmpty()) return null
+
+        val expectedEpisodeCount = episodeCountOf(item.remarks)
+        return matched.sortedWith(
+            compareBy<VodPlayLine> { line ->
+                if (expectedEpisodeCount > 0 && line.episodes.size == expectedEpisodeCount) 0 else 1
+            }.thenByDescending { it.episodes.size }
+        ).first()
+    }
+
+    /**
+     * 聚合卡片集约提示（纯函数，可单测）
+     *
+     * 从全部合法线路备注提取，优先级：完整集数（全N集/共N集，取最大N）→ 更新进度（更新至N集，取最大N）
+     * → 其余集数（第N集，仅当 N>1 时格式化为「更新至第N集」避免误以为单集）；均无集数时回落「正片」
+     */
+    fun episodeHintOf(lines: List<VodItem>): String {
+        if (lines.isEmpty()) return ""
+
+        val completeMax = lines.mapNotNull { item ->
+            completeEpisodeRegex.find(item.remarks)?.groupValues?.get(1)?.toIntOrNull()
+        }.maxOrNull()
+        if (completeMax != null) return "全${completeMax}集"
+
+        val updatingMax = lines.mapNotNull { item ->
+            updatingEpisodeRegex.find(item.remarks)?.groupValues?.get(1)?.toIntOrNull()
+        }.maxOrNull()
+        if (updatingMax != null) return "更新至${updatingMax}集"
+
+        val numberedMax = lines.mapNotNull { item ->
+            episodeCountRegex.findAll(item.remarks)
+                .mapNotNull { it.groupValues[1].toIntOrNull() }
+                .maxOrNull()
+        }.maxOrNull()
+        if (numberedMax != null) {
+            return if (numberedMax <= 1) "第${numberedMax}集" else "更新至第${numberedMax}集"
+        }
+
+        return if (lines.any { movieSignalRegex.containsMatchIn(it.remarks) }) "正片" else ""
     }
 
     /** 形态冲突：电影与多集剧不能合并；未知形态视为可合并 */
@@ -570,11 +629,7 @@ object VodMerger {
                 .distinctBy { lineKeyOf(it) }
             // 只把最终展示线路的形态提示外显，避免被拦截的干扰线路污染副标题
             val acceptedMaxEpisodeCount = lines.maxOfOrNull { episodeCountOf(it.remarks) } ?: 0
-            val episodeHint = lines.firstNotNullOfOrNull { entry ->
-                episodeCountRegex.find(entry.remarks)?.value?.takeIf { it.isNotBlank() }
-            }.orEmpty().ifBlank {
-                if (lines.any { movieSignalRegex.containsMatchIn(it.remarks) }) "正片" else ""
-            }
+            val episodeHint = episodeHintOf(lines)
 
             VodAggregatedItem(
                 name = main.name.trim(),

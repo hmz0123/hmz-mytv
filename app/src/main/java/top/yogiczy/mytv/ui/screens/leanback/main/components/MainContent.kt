@@ -677,7 +677,7 @@ fun LeanbackMainContent(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .padding(start = 32.dp, end = 32.dp, bottom = 72.dp)
-                            .widthIn(max = 860.dp)
+                            .widthIn(max = 1120.dp)
                             .fillMaxWidth(),
                     )
                 }
