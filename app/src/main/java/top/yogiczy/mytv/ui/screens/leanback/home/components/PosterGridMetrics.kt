@@ -1,15 +1,17 @@
 package top.yogiczy.mytv.ui.screens.leanback.home.components
 
+import top.yogiczy.mytv.ui.screens.leanback.components.POSTER_CARD_ASPECT_RATIO
+
 /**
  * 海报网格尺寸计算（纯函数，无 Android 依赖，便于单测）
  *
- * 海报卡片固定 2:3 海报 + 片名一行 + 年份/副标题一行；
- * 7 列比 6 列让单卡宽度与海报高度下降约 15%，保证首页「继续观看」行与搜索类型胶囊行
- * 占用垂直空间后，网格单行卡片（含底部文字）仍能完整落在可视视口内不被裁切。
+ * 海报卡片采用 0.78 宽高比（较 2:3 略紧凑）+ 片名一行 + 年份/副标题一行；
+ * 7 列 + 0.78 比例让单卡总高较 6 列 2:3 下降约 30dp，保证首页「继续观看」行、
+ * 搜索类型胶囊行占用垂直空间后，网格单行卡片（含底部文字）完整落在可视视口内不被裁切。
  */
 object PosterGridMetrics {
     /** 海报宽高比（宽 / 高） */
-    const val POSTER_ASPECT_RATIO = 2f / 3f
+    const val POSTER_ASPECT_RATIO = POSTER_CARD_ASPECT_RATIO
 
     /**
      * 海报下方文字区总高度（dp）：
@@ -30,9 +32,9 @@ object PosterGridMetrics {
         return inner.coerceAtLeast(0f) / columns
     }
 
-    /** 海报高度（2:3 宽高比） */
+    /** 海报高度：按共享宽高比 0.78 反推（高 = 宽 / 0.78） */
     fun posterHeightDp(cardWidthDp: Float): Float =
-        cardWidthDp.coerceAtLeast(0f) * 3f / 2f
+        cardWidthDp.coerceAtLeast(0f) / POSTER_ASPECT_RATIO
 
     /** 单卡总高度（海报 + 底部文字区） */
     fun cardHeightDp(

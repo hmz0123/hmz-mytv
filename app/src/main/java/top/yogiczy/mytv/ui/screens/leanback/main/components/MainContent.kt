@@ -1,6 +1,7 @@
 package top.yogiczy.mytv.ui.screens.leanback.main.components
 
 import android.view.KeyEvent
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -70,6 +71,7 @@ import top.yogiczy.mytv.ui.screens.leanback.vod.LeanbackVodSeekBarOverlay
 import top.yogiczy.mytv.ui.screens.leanback.vod.LeanbackVodSeekInputOverlay
 import top.yogiczy.mytv.ui.utils.SP
 import top.yogiczy.mytv.ui.utils.HttpServer
+import top.yogiczy.mytv.ui.utils.LeanbackBackEventGuard
 import top.yogiczy.mytv.ui.utils.handleLeanbackDragGestures
 import top.yogiczy.mytv.ui.utils.handleLeanbackKeyEvents
 import top.yogiczy.mytv.utils.ApkInstaller
@@ -848,16 +850,29 @@ fun LeanbackBackPressHandledArea(
     onBackPressed: () -> Unit,
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit,
-) = Box(
-    modifier = Modifier
-        .onPreviewKeyEvent {
-            if (it.key == Key.Back && it.type == KeyEventType.KeyUp) {
-                if (LeanbackBackInterceptor.handler?.invoke() != true) onBackPressed()
-                true
-            } else {
-                false
+) {
+    // 同一物理返回键可能同时经过根容器 onPreviewKeyEvent 与 BackHandler，统一防重
+    val backEventGuard = remember { LeanbackBackEventGuard() }
+
+    fun dispatchBack() {
+        if (!backEventGuard.shouldHandle(android.os.SystemClock.uptimeMillis())) return
+        if (LeanbackBackInterceptor.handler?.invoke() != true) onBackPressed()
+    }
+
+    // 系统级返回兜底：即使 Compose 焦点为空，也绝不落到 Activity 默认 finish
+    BackHandler(enabled = true) { dispatchBack() }
+
+    Box(
+        modifier = Modifier
+            .onPreviewKeyEvent {
+                if (it.key == Key.Back && it.type == KeyEventType.KeyUp) {
+                    dispatchBack()
+                    true
+                } else {
+                    false
+                }
             }
-        }
-        .then(modifier),
-    content = content,
-)
+            .then(modifier),
+        content = content,
+    )
+}

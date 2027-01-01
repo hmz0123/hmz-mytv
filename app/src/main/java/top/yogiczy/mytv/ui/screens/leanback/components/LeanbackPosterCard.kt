@@ -47,6 +47,12 @@ import top.yogiczy.mytv.ui.utils.PosterImageLoader
 import top.yogiczy.mytv.ui.utils.handleLeanbackKeyEvents
 
 /**
+ * 海报卡片统一宽高比（宽 / 高）：0.78 较标准 2:3 略紧凑，单卡总高下降约 25dp，
+ * 保证首页（含继续观看行）与搜索页向下翻看多行时底部片名/年份完整展示不被裁切
+ */
+const val POSTER_CARD_ASPECT_RATIO = 0.78f
+
+/**
  * 海报卡片（海报墙 / 收藏 / 历史共用）
  * 焦点高亮统一由 leanbackFocusOutline 驱动（不遮挡海报）：发光描边 + 微缩放；
  * 确认键（DPAD_CENTER / ENTER）进入详情页；首行按上可交还焦点给顶部工具栏。
@@ -92,7 +98,7 @@ fun LeanbackPosterCard(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(2f / 3f)
+                .aspectRatio(POSTER_CARD_ASPECT_RATIO)
                 .clip(RoundedCornerShape(10.dp))
                 .background(MaterialTheme.colorScheme.surfaceVariant),
         ) {

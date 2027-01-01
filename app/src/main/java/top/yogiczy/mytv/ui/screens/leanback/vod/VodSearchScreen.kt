@@ -86,6 +86,9 @@ import top.yogiczy.mytv.data.repositories.vod.VodLineStatus
 import top.yogiczy.mytv.data.repositories.vod.VodLocalRecordRepository
 import top.yogiczy.mytv.data.repositories.vod.VodMerger
 import top.yogiczy.mytv.data.repositories.vod.VodRepository
+import top.yogiczy.mytv.data.repositories.vod.VodSearchBackAction
+import top.yogiczy.mytv.data.repositories.vod.VodSearchBackPolicy
+import top.yogiczy.mytv.data.repositories.vod.VodSearchEmptyFocus
 import top.yogiczy.mytv.data.repositories.vod.VodSearchPaging
 import top.yogiczy.mytv.data.repositories.vod.VodSearchHistory
 import top.yogiczy.mytv.data.repositories.vod.VodSearchTitleIndex
@@ -275,6 +278,7 @@ fun LeanbackVodSearchScreen(
     val searchButtonFocusRequester = remember { FocusRequester() }
     val matchModeFocusRequester = remember { FocusRequester() }
     val emptySwitchFocusRequester = remember { FocusRequester() }
+    val emptyResetFocusRequester = remember { FocusRequester() }
     val favoriteFocusRequester = remember { FocusRequester() }
     val firstChipFocusRequester = remember { FocusRequester() }
     val firstResultFocusRequester = remember { FocusRequester() }
@@ -377,6 +381,50 @@ fun LeanbackVodSearchScreen(
         restorePosterKey = key
     }
 
+    /** 清空搜索状态回到搜索初始态（历史/热搜页），返回键与「清空」按钮共用 */
+    fun resetSearchState(showToast: Boolean) {
+        keyword = ""
+        searchStarted = false
+        lineViewKey = null
+        restorePosterKey = null
+        resultList = emptyList()
+        allAggregated = emptyList()
+        matchFilteredList = emptyList()
+        genreFilter = VodGenre.ALL
+        genreBarLatch.reset()
+        searchingKeyword = ""
+        hasAutoFocusedResult = false
+        supplementingSearch = false
+        selectedItem = null
+        lineList = emptyList()
+        searchJob?.cancel()
+        searching = false
+        hideIme()
+        // 初始页焦点落在历史/热门首项，无标签时由恢复逻辑兜底到搜索按钮/输入框
+        pendingFocusRestore = true
+        if (showToast) LeanbackToastState.I.showToast("已清空搜索内容")
+    }
+
+    /** 搜索页返回处理：线路视图回海报、已搜索清空回初始态、初始态交给宿主决定 */
+    fun handleSearchBack(): Boolean =
+        when (VodSearchBackPolicy.resolveBack(
+            lineView = lineViewKey != null,
+            searchStarted = searchStarted,
+            keyword = keyword,
+        )) {
+            VodSearchBackAction.BACK_TO_POSTERS -> {
+                backToPosters()
+                true
+            }
+
+            VodSearchBackAction.RESET_SEARCH -> {
+                resetSearchState(showToast = true)
+                true
+            }
+
+            VodSearchBackAction.DELEGATE_HOST -> false
+        }
+
     // 进入线路视图的首次自动聚焦：只在视图切换时触发一次，不与后续显式导航抢焦点；
     // 会话还原时不抢首条焦点，由下方 restoreLineFocusKey 效果负责精确回焦
     LaunchedEffect(lineViewKey) {
@@ -426,16 +474,14 @@ fun LeanbackVodSearchScreen(
         restoreLineFocusKey = null
     }
 
-    // 严格返回键层级：线路视图下由子界面优先消费返回键，海报墙视图才走页面级返回
-    DisposableEffect(lineViewKey) {
-        LeanbackBackInterceptor.handler = if (lineViewKey != null) {
-            { backToPosters(); true }
-        } else {
-            null
-        }
+    // 搜索页返回统一入口：覆盖线路视图 / 有结果 / 空结果 / 输入中，初始搜索页才交还宿主
+    DisposableEffect(Unit) {
+        LeanbackBackInterceptor.handler = { handleSearchBack() }
         onDispose { LeanbackBackInterceptor.handler = null }
     }
-    BackHandler(enabled = lineViewKey != null) { backToPosters() }
+    BackHandler(enabled = lineViewKey != null || searchStarted || keyword.isNotBlank()) {
+        handleSearchBack()
+    }
 
     /** 严格模式下原始聚合结果里按包含词可命中的数量（用于空态快捷切换入口） */
     fun containsCandidateCount(): Int {
@@ -453,8 +499,13 @@ fun LeanbackVodSearchScreen(
             lineViewKey != null -> requestFocusWithRetry(lineViewBackFocusRequester)
             searchStarted && showGenreBar -> requestFocusWithRetry(genreFocusRequesterOf(genreFilter))
             searchStarted && resultList.isNotEmpty() -> requestFocusWithRetry(firstResultFocusRequester)
-            searchStarted && !searching && resultList.isEmpty() && containsCandidateCount() > 0 ->
-                requestFocusWithRetry(emptySwitchFocusRequester)
+            searchStarted && !searching && resultList.isEmpty() -> {
+                val target = when (VodSearchBackPolicy.resolveEmptyFocus(containsCandidateCount() > 0)) {
+                    VodSearchEmptyFocus.CONTAINS_SWITCH -> emptySwitchFocusRequester
+                    VodSearchEmptyFocus.RESET_BUTTON -> emptyResetFocusRequester
+                }
+                requestFocusWithRetry(target)
+            }
             searchStarted && suggestionList.isNotEmpty() -> requestFocusWithRetry(firstChipFocusRequester)
             !searchStarted && (historyList.isNotEmpty() || suggestionList.isNotEmpty()) ->
                 requestFocusWithRetry(firstChipFocusRequester)
@@ -470,9 +521,13 @@ fun LeanbackVodSearchScreen(
     fun focusRestoreTarget(): FocusRequester = when {
         lineViewKey != null -> lineViewBackFocusRequester
         searchStarted && resultList.isNotEmpty() -> firstResultFocusRequester
-        // 严格模式 0 条但包含词仍有候选：焦点落到空态快捷切换按钮
-        searchStarted && !searching && resultList.isEmpty() && containsCandidateCount() > 0 ->
-            emptySwitchFocusRequester
+        // 空结果态：有包含匹配候选优先落快捷切换按钮，否则落常驻「清空重搜」按钮
+        searchStarted && !searching && resultList.isEmpty() -> {
+            when (VodSearchBackPolicy.resolveEmptyFocus(containsCandidateCount() > 0)) {
+                VodSearchEmptyFocus.CONTAINS_SWITCH -> emptySwitchFocusRequester
+                VodSearchEmptyFocus.RESET_BUTTON -> emptyResetFocusRequester
+            }
+        }
         // 搜索态只渲染联想词行，未搜索态才渲染历史行：按当前实际挂载的节点选锚点
         searchStarted && suggestionList.isNotEmpty() -> firstChipFocusRequester
         !searchStarted && (historyList.isNotEmpty() || suggestionList.isNotEmpty()) ->
@@ -826,16 +881,9 @@ fun LeanbackVodSearchScreen(
                     if (resultList.isEmpty()) {
                         selectedItem = null
                         lineList = emptyList()
-                        // 空态也要保证遥控器有落点：严格模式有包含候选时优先落快捷切换按钮，其次联想词，最后搜索按钮
-                        if (!imeVisible) {
-                            if (containsCandidateCount() > 0) {
-                                pendingFocusRestore = true
-                            } else if (suggestionList.isNotEmpty()) {
-                                pendingFocusRestore = true
-                            } else {
-                                requestFocusWithRetry(searchButtonFocusRequester)
-                            }
-                        }
+                        // 空态必须保证遥控器有落点：即使此刻输入法窗口尚未收起也记录待恢复标记，
+                        // 由 imeVisible 变化触发恢复效果执行（切换包含匹配 / 清空重搜 / 联想词 / 搜索按钮）
+                        pendingFocusRestore = true
                     }
 
                     // spider 加载失败、XML 规则站点不支持等只做提示，不影响本次其它点播源的归并结果
@@ -1117,25 +1165,7 @@ fun LeanbackVodSearchScreen(
                 LeanbackVodSearchChip(
                     text = "清空",
                     modifier = Modifier.width(100.dp).height(52.dp),
-                    onSelect = {
-                        keyword = ""
-                        searchStarted = false
-                        lineViewKey = null
-                        restorePosterKey = null
-                        resultList = emptyList()
-                        allAggregated = emptyList()
-                        matchFilteredList = emptyList()
-                        genreFilter = VodGenre.ALL
-                        genreBarLatch.reset()
-                        searchingKeyword = ""
-                        hasAutoFocusedResult = false
-                        supplementingSearch = false
-                        selectedItem = null
-                        lineList = emptyList()
-                        searchJob?.cancel()
-                        searching = false
-                        LeanbackToastState.I.showToast("已清空搜索内容")
-                    },
+                    onSelect = { resetSearchState(showToast = true) },
                 )
                 LeanbackVodSearchChip(
                     text = if (searching) "搜索中…" else "搜索",
@@ -1358,6 +1388,12 @@ fun LeanbackVodSearchScreen(
                                         onSelect = { applyMatchMode(VodSearchMatchMode.CONTAINS, focusFirstResult = true) },
                                     )
                                 }
+                                // 空结果常驻可聚焦出口：确认直接清空回搜索初始态，遥控器永不丢焦点
+                                LeanbackVodSearchChip(
+                                    text = "清空重搜",
+                                    focusRequester = emptyResetFocusRequester,
+                                    onSelect = { resetSearchState(showToast = true) },
+                                )
                             }
                         }
                     }

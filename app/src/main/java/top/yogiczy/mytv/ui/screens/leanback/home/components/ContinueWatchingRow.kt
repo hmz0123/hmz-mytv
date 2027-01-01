@@ -42,6 +42,7 @@ import androidx.tv.foundation.lazy.list.rememberTvLazyListState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import top.yogiczy.mytv.data.repositories.vod.VodContinueWatchingEntry
+import top.yogiczy.mytv.ui.screens.leanback.components.POSTER_CARD_ASPECT_RATIO
 import top.yogiczy.mytv.ui.screens.leanback.components.LeanbackPosterImage
 import top.yogiczy.mytv.ui.screens.leanback.components.LeanbackPosterRatingBadge
 import top.yogiczy.mytv.ui.theme.leanbackFocusOutline
@@ -175,7 +176,7 @@ private fun LeanbackContinueWatchingCard(
         Box(
             modifier = Modifier
                 .height(108.dp)
-                .aspectRatio(2f / 3f)
+                .aspectRatio(POSTER_CARD_ASPECT_RATIO)
                 .clip(RoundedCornerShape(8.dp))
                 .background(MaterialTheme.colorScheme.surfaceVariant),
         ) {
