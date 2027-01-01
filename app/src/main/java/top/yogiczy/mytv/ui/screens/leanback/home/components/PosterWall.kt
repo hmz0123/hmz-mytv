@@ -24,6 +24,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
@@ -71,6 +72,10 @@ fun LeanbackPosterWall(
     onRetry: () -> Unit,
     onItemSelect: (VodPosterItem) -> Unit,
     onUpToToolbar: () -> Unit,
+    /** 海报网格首行按上：回到豆瓣分类栏（为 null 时退回 [onUpToToolbar]） */
+    onGridUpToCategories: (() -> Unit)? = null,
+    /** 当前选中分类标签的焦点锚点：供「继续观看」行按 ↓ 或海报首行按 ↑ 精确交焦 */
+    selectedCategoryFocusRequester: FocusRequester? = null,
     modifier: Modifier = Modifier,
 ) {
     // 焦点所在的分类标签（用于「焦点即切换」）
@@ -95,6 +100,11 @@ fun LeanbackPosterWall(
                 LeanbackCategoryChip(
                     text = category.title,
                     selected = category == selectedCategory,
+                    focusRequester = if (category == selectedCategory) {
+                        selectedCategoryFocusRequester
+                    } else {
+                        null
+                    },
                     onSelect = { onCategorySelect(category) },
                     onFocused = { focusedCategory = category },
                     onUp = onUpToToolbar,
@@ -137,8 +147,12 @@ fun LeanbackPosterWall(
                         }
                         LeanbackPosterCard(
                             item = item,
-                            // 首行按上把焦点交还工具栏，避免焦点被海报墙“困住”
-                            onUpFromFirstRow = if (index < POSTER_WALL_COLUMNS) onUpToToolbar else null,
+                            // 首行按上回到豆瓣分类栏（无分类栏回调时退回工具栏）
+                            onUpFromFirstRow = if (index < POSTER_WALL_COLUMNS) {
+                                onGridUpToCategories ?: onUpToToolbar
+                            } else {
+                                null
+                            },
                             onSelect = { onItemSelect(item) },
                         )
                     }
@@ -164,6 +178,7 @@ fun LeanbackPosterWall(
 private fun LeanbackCategoryChip(
     text: String,
     selected: Boolean,
+    focusRequester: FocusRequester?,
     onSelect: () -> Unit,
     onFocused: () -> Unit,
     onUp: () -> Unit,
@@ -176,6 +191,10 @@ private fun LeanbackCategoryChip(
             .background(
                 if (selected) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent,
                 shape,
+            )
+            .then(
+                if (focusRequester != null) Modifier.focusRequester(focusRequester)
+                else Modifier
             )
             .onFocusChanged {
                 isFocused = it.isFocused

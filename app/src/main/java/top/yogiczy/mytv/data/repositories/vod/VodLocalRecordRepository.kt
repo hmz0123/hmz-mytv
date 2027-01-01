@@ -122,6 +122,17 @@ object VodLocalRecordRepository {
             .firstOrNull { it.vodKey == vodKey && it.episodeKey == episodeKey }
     }
 
+    /**
+     * 全部播放进度（含全部影片与集，供首页「继续观看」关联历史使用）
+     */
+    fun getAllProgress(): List<VodPlaybackProgress> = decodeProgress(SP.vodPlaybackProgressJson)
+
+    /**
+     * 首页「继续观看」列表：历史条目关联最近进度，过滤无进度条目，按最近观看时间倒序取前 8 条
+     */
+    fun getContinueWatchingList(): List<VodContinueWatchingEntry> =
+        VodContinueWatchingPlanner.build(getHistoryList(), getAllProgress())
+
     /** 某影片最近一次播放进度（详情页展示「上次看到」用） */
     fun getLatestProgress(vodKey: String): VodPlaybackProgress? {
         if (vodKey.isBlank()) return null

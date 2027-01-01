@@ -42,6 +42,11 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.tv.foundation.lazy.list.TvLazyRow
@@ -50,10 +55,12 @@ import top.yogiczy.mytv.data.entities.VodPlaybackRequest
 import top.yogiczy.mytv.data.entities.VodPosterItem
 import top.yogiczy.mytv.data.entities.VodAggregatedItem
 import top.yogiczy.mytv.data.repositories.douban.DoubanChartCategory
+import top.yogiczy.mytv.data.repositories.vod.VodContinueWatchingEntry
 import top.yogiczy.mytv.data.repositories.vod.VodHistoryResumePlanner
 import top.yogiczy.mytv.data.repositories.vod.VodLineSpeed
 import top.yogiczy.mytv.data.repositories.vod.VodLocalRecordRepository
 import top.yogiczy.mytv.ui.rememberLeanbackChildPadding
+import top.yogiczy.mytv.ui.screens.leanback.home.components.LeanbackContinueWatchingRow
 import top.yogiczy.mytv.ui.screens.leanback.home.components.LeanbackPosterWall
 import top.yogiczy.mytv.ui.screens.leanback.main.components.LeanbackBackPressHandledArea
 import top.yogiczy.mytv.ui.screens.leanback.settings.LeanbackSettingsScreen
@@ -176,20 +183,73 @@ fun LeanbackHomeScreen(
 
     val ioScope = rememberCoroutineScope()
 
+    /** 显式焦点跳转统一重试：懒列表节点/视图切换后要等若干帧才挂载 */
+    fun requestFocusWithRetry(target: FocusRequester) {
+        ioScope.launch {
+            for (i in 0 until 6) {
+                if (runCatching { target.requestFocus() }.isSuccess) break
+                kotlinx.coroutines.delay(40)
+            }
+        }
+    }
+
     // 收藏/历史记录变更后自增，驱动列表在 IO 线程从 SP 重新读取（不在组合期做 JSON 解析）
     var recordVersion by remember { mutableIntStateOf(0) }
     // 收藏版本号：播放器/搜索页切换收藏后，首页收藏列表与详情按钮也立即同步
     val favoriteVersion by VodLocalRecordRepository.favoriteVersion.collectAsState()
     var favoriteList by remember { mutableStateOf(emptyList<VodPosterItem>()) }
     var historyList by remember { mutableStateOf(emptyList<VodPosterItem>()) }
+    // 首页「继续观看」：历史条目关联最近播放进度，过滤无进度条目并按最近观看时间倒序
+    var continueWatchingEntries by remember {
+        mutableStateOf(emptyList<VodContinueWatchingEntry>())
+    }
     var isDetailFavorite by remember { mutableStateOf(false) }
 
     LaunchedEffect(recordVersion, favoriteVersion) {
-        val (favorites, histories) = withContext(Dispatchers.IO) {
-            VodLocalRecordRepository.getFavoriteList() to VodLocalRecordRepository.getHistoryList()
+        val (favorites, histories, continueList) = withContext(Dispatchers.IO) {
+            Triple(
+                VodLocalRecordRepository.getFavoriteList(),
+                VodLocalRecordRepository.getHistoryList(),
+                runCatching { VodLocalRecordRepository.getContinueWatchingList() }
+                    .getOrDefault(emptyList()),
+            )
         }
         favoriteList = favorites
         historyList = histories
+        continueWatchingEntries = continueList
+    }
+
+    // 继续观看卡片焦点锚点（按影片 key 缓存）与上次停留卡片
+    val continueWatchingFocusRequesters = remember { mutableMapOf<String, FocusRequester>() }
+    var lastContinueWatchingKey by remember { mutableStateOf<String?>(null) }
+    val selectedCategoryFocusRequester = remember { FocusRequester() }
+
+    fun continueWatchingRequesterFor(key: String): FocusRequester =
+        continueWatchingFocusRequesters.getOrPut(key) { FocusRequester() }
+
+    /** 聚焦「继续观看」上次停留卡片（无则首张） */
+    fun focusContinueWatchingCard() {
+        val entry = continueWatchingEntries.firstOrNull { it.key == lastContinueWatchingKey }
+            ?: continueWatchingEntries.firstOrNull()
+            ?: return
+        requestFocusWithRetry(continueWatchingRequesterFor(entry.key))
+    }
+
+    /** 历史/继续观看点击：直达续播，原线路失效或没有有效直链时回退详情页 */
+    fun playHistoryFromItem(item: VodPosterItem) {
+        // 先把详情页设为回退落点，再在 IO 线程读进度；有有效直链就直接起播
+        setDetailItem(item)
+        ioScope.launch(Dispatchers.IO) {
+            val progress = runCatching {
+                VodLocalRecordRepository.getLatestProgress(item.uniqueKey)
+            }.getOrNull()
+            val request = VodHistoryResumePlanner.buildRequest(item, progress)
+            if (request != null) {
+                withContext(Dispatchers.Main) {
+                    onPlayVod(request.copy(fromHistoryDirect = true))
+                }
+            }
+        }
     }
 
     LaunchedEffect(detailItem, recordVersion, favoriteVersion) {
@@ -310,6 +370,14 @@ fun LeanbackHomeScreen(
                         currentRoute = route,
                         focusRequesters = toolbarFocusRequesters,
                         onFocused = { index -> lastToolbarIndex = index },
+                        // 点播主视图且有继续观看时：工具栏 ↓ 直达继续观看首张/上次停留卡片
+                        onDownNavigate = if (route == LeanbackHomeRoute.VOD &&
+                            continueWatchingEntries.isNotEmpty()
+                        ) {
+                            { focusContinueWatchingCard() }
+                        } else {
+                            null
+                        },
                         onSelect = { item ->
                             if (item.route == null) {
                                 onOpenLive()
@@ -324,7 +392,32 @@ fun LeanbackHomeScreen(
                         },
                     )
 
-                    Spacer(modifier = Modifier.height(18.dp))
+                    Spacer(
+                        modifier = Modifier.height(
+                            if (route == LeanbackHomeRoute.VOD &&
+                                continueWatchingEntries.isNotEmpty()
+                            ) {
+                                10.dp
+                            } else {
+                                18.dp
+                            }
+                        )
+                    )
+
+                    // 「继续观看」横向快捷海报行：主导航与豆瓣分类栏之间独立一行，仅点播主视图且有续播历史时显示
+                    if (route == LeanbackHomeRoute.VOD &&
+                        continueWatchingEntries.isNotEmpty()
+                    ) {
+                        LeanbackContinueWatchingRow(
+                            entries = continueWatchingEntries,
+                            focusRequesterFor = { key -> continueWatchingRequesterFor(key) },
+                            onFocused = { key -> lastContinueWatchingKey = key },
+                            onSelect = { entry -> playHistoryFromItem(entry.item) },
+                            onUp = { requestToolbarFocus() },
+                            onDown = { requestFocusWithRetry(selectedCategoryFocusRequester) },
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                    }
 
                     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                         when (route) {
@@ -345,7 +438,19 @@ fun LeanbackHomeScreen(
                                     recordVersion++
                                     setDetailItem(item)
                                 },
-                                onUpToToolbar = { requestToolbarFocus() },
+                                // 分类栏按 ↑：有「继续观看」行时回到当前/首张卡片，否则回工具栏
+                                onUpToToolbar = {
+                                    if (continueWatchingEntries.isNotEmpty()) {
+                                        focusContinueWatchingCard()
+                                    } else {
+                                        requestToolbarFocus()
+                                    }
+                                },
+                                // 海报首行按 ↑：回到豆瓣分类栏，形成逐级焦点链
+                                onGridUpToCategories = {
+                                    requestFocusWithRetry(selectedCategoryFocusRequester)
+                                },
+                                selectedCategoryFocusRequester = selectedCategoryFocusRequester,
                             )
 
                             LeanbackHomeRoute.SEARCH -> LeanbackVodSearchScreen(
@@ -391,22 +496,7 @@ fun LeanbackHomeScreen(
                                 title = "观看历史",
                                 items = historyList,
                                 emptyText = "暂无观看历史，打开任意影片详情页后会自动记录",
-                                onItemSelect = { item ->
-                                    // 直达续播：先把详情页设为回退落点（原线路失效时回到这里重新聚合搜索），
-                                    // 再在 IO 线程读进度；有有效直链就直接起播，不再陪等详情页的聚合搜索
-                                    setDetailItem(item)
-                                    ioScope.launch(Dispatchers.IO) {
-                                        val progress = runCatching {
-                                            VodLocalRecordRepository.getLatestProgress(item.uniqueKey)
-                                        }.getOrNull()
-                                        val request = VodHistoryResumePlanner.buildRequest(item, progress)
-                                        if (request != null) {
-                                            withContext(Dispatchers.Main) {
-                                                onPlayVod(request.copy(fromHistoryDirect = true))
-                                            }
-                                        }
-                                    }
-                                },
+                                onItemSelect = { item -> playHistoryFromItem(item) },
                                 onUpToToolbar = { requestToolbarFocus() },
                                 onClear = {
                                     ioScope.launch(Dispatchers.IO) {
@@ -441,6 +531,7 @@ private fun LeanbackHomeToolbar(
     onFocused: (Int) -> Unit,
     onSelect: (LeanbackHomeToolbarItem) -> Unit,
     modifier: Modifier = Modifier,
+    onDownNavigate: (() -> Unit)? = null,
 ) {
     val items = LeanbackHomeToolbarItem.entries
 
@@ -454,6 +545,7 @@ private fun LeanbackHomeToolbar(
                 selected = item.route != null && item.route == currentRoute,
                 focusRequester = focusRequesters.getOrElse(index) { FocusRequester() },
                 onFocused = { onFocused(index) },
+                onDownNavigate = onDownNavigate,
                 onSelect = { onSelect(item) },
             )
         }
@@ -467,6 +559,7 @@ private fun LeanbackHomeToolbarItemView(
     focusRequester: FocusRequester,
     onFocused: () -> Unit,
     onSelect: () -> Unit,
+    onDownNavigate: (() -> Unit)? = null,
 ) {
     var isFocused by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(50)
@@ -487,6 +580,15 @@ private fun LeanbackHomeToolbarItemView(
             .onFocusChanged {
                 isFocused = it.isFocused
                 if (it.isFocused) onFocused()
+            }
+            .onPreviewKeyEvent { event ->
+                // 工具栏按 ↓ 直达下方「继续观看」行，避免依赖原生焦点搜索落点漂移
+                if (onDownNavigate != null && event.key == Key.DirectionDown) {
+                    if (event.type == KeyEventType.KeyDown) onDownNavigate()
+                    true
+                } else {
+                    false
+                }
             }
             .leanbackFocusHighlight(isFocused, shape)
             .focusable()

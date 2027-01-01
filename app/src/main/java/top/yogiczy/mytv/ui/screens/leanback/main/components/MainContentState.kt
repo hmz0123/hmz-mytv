@@ -1130,6 +1130,13 @@ class LeanbackMainContentState(
         _isVodPlayback = true
         _isVodPlaybackFailed = false
         _vodHistoryFallbackPending = false
+        // 真正起播即补记观看历史：搜索页直达播放/历史续播也能进入「继续观看」与历史列表，
+        // 历史落库涉及 JSON 序列化，放 IO 线程异步执行，不阻塞主线程起播
+        request.favoriteItem?.takeIf { it.name.isNotBlank() }?.let { historyItem ->
+            coroutineScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { VodLocalRecordRepository.recordHistory(historyItem) }
+            }
+        }
         lastVodFaultUrl = null
         lastVodFaultAt = 0L
         _isVodPanelVisible = false
