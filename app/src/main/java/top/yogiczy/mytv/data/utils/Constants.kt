@@ -379,6 +379,26 @@ object Constants {
     const val VOD_RESUME_TAIL_MARGIN = 30_000L
 
     /**
+     * 点播片头自动跳过：片头时长上限（毫秒，10 分钟）
+     */
+    const val VOD_SKIP_INTRO_MAX_MS = 10L * 60 * 1000
+
+    /**
+     * 点播片尾自动切集：片尾提前时长上限（毫秒，10 分钟）
+     */
+    const val VOD_SKIP_OUTRO_MAX_MS = 10L * 60 * 1000
+
+    /**
+     * 点播片头跳过安全余量：片头终点距总时长不足该值时视为无效配置，避免短片被跳过整集（毫秒）
+     */
+    const val VOD_SKIP_INTRO_SAFETY_MARGIN_MS = 30_000L
+
+    /**
+     * 点播跳过配置最多保留条数（按最近设置时间淘汰）
+     */
+    const val VOD_SKIP_CONFIG_MAX_COUNT = 100
+
+    /**
      * 点播宽屏优选：切到备用线路后等待首帧尺寸的超时（毫秒）
      * 与 8 秒「音视频双轨」看门狗对齐：超过该时间仍拿不到首帧就不再纠缠，交给既有故障链路处理
      */

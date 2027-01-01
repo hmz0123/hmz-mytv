@@ -183,6 +183,9 @@ object SP {
         /** 播放器 画面比例 */
         VIDEO_PLAYER_ASPECT_RATIO,
 
+        /** 点播片头/片尾跳过配置（JSON 字符串，仅由 VodSkipRepository 读写） */
+        VOD_SKIP_CONFIG_JSON,
+
         /** 播放器 需要软解优先的线路地址列表（按加入顺序，上限由调用方维护） */
         VIDEO_PLAYER_SOFTWARE_DECODE_URL_LIST,
     }
@@ -518,6 +521,14 @@ object SP {
             sp.getInt(KEY.VIDEO_PLAYER_ASPECT_RATIO.name, VideoPlayerAspectRatio.ORIGINAL.value)
         )
         set(value) = sp.edit().putInt(KEY.VIDEO_PLAYER_ASPECT_RATIO.name, value.value).apply()
+
+    /**
+     * 点播片头/片尾跳过配置（JSON 字符串，仅由 [top.yogiczy.mytv.data.repositories.vod.VodSkipRepository] 读写）
+     * 老版本无该键时默认空串，解析失败一律回落空列表，不影响既有 SP 数据
+     */
+    var vodSkipConfigJson: String
+        get() = sp.getString(KEY.VOD_SKIP_CONFIG_JSON.name, "") ?: ""
+        set(value) = sp.edit().putString(KEY.VOD_SKIP_CONFIG_JSON.name, value).apply()
 
     /**
      * 播放器 需要软解优先的线路地址列表（按加入顺序保存）

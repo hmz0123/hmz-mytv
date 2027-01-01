@@ -39,8 +39,10 @@ import top.yogiczy.mytv.data.entities.VodPlayLine
 import top.yogiczy.mytv.data.entities.VodPlaybackRequest
 import top.yogiczy.mytv.data.repositories.vod.VodLineResolutionMemory
 import top.yogiczy.mytv.data.repositories.vod.VodLineSwitchPlanner
+import top.yogiczy.mytv.data.repositories.vod.VodSkipConfig
 import top.yogiczy.mytv.ui.rememberLeanbackChildPadding
 import top.yogiczy.mytv.ui.screens.leanback.components.LeanbackActionButton
+import top.yogiczy.mytv.ui.screens.leanback.main.components.formatDuration
 import top.yogiczy.mytv.ui.screens.leanback.main.components.formatSpeed
 import top.yogiczy.mytv.ui.screens.leanback.video.VideoAspectRatioPolicy
 import top.yogiczy.mytv.ui.theme.leanbackFocusHighlight
@@ -68,6 +70,11 @@ fun LeanbackVodEpisodePanel(
     onCycleSpeed: () -> Unit = {},
     aspectRatioMode: SP.VideoPlayerAspectRatio = SP.VideoPlayerAspectRatio.ORIGINAL,
     onCycleAspectRatio: () -> Unit = {},
+    skipConfig: VodSkipConfig = VodSkipConfig(),
+    onSetIntro: () -> Unit = {},
+    onClearIntro: () -> Unit = {},
+    onSetOutro: () -> Unit = {},
+    onClearOutro: () -> Unit = {},
     onLineSelect: (VodPlayLine) -> Unit = {},
     isSoftwareDecode: Boolean = false,
     onToggleDecoder: () -> Unit = {},
@@ -138,6 +145,31 @@ fun LeanbackVodEpisodePanel(
                     text = "解码器：${if (isSoftwareDecode) "软解" else "硬解"}（绿屏修复）",
                     onSelect = onToggleDecoder,
                 )
+            }
+            // 片头/片尾跳过设置：仅多集剧集显示，独立第二行避免把第一行按钮挤出屏幕
+            if (request.hasMultipleEpisode) {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    LeanbackActionButton(
+                        text = if (skipConfig.introMs > 0L) {
+                            "片头：${formatDuration(skipConfig.introMs)}"
+                        } else {
+                            "片头：未设"
+                        },
+                        onSelect = {
+                            if (skipConfig.introMs > 0L) onClearIntro() else onSetIntro()
+                        },
+                    )
+                    LeanbackActionButton(
+                        text = if (skipConfig.outroMs > 0L) {
+                            "片尾：${formatDuration(skipConfig.outroMs)}"
+                        } else {
+                            "片尾：未设"
+                        },
+                        onSelect = {
+                            if (skipConfig.outroMs > 0L) onClearOutro() else onSetOutro()
+                        },
+                    )
+                }
             }
             // 说明文本独立一行，避免与快捷按钮争抢宽度导致按钮被挤出屏幕
             Text(

@@ -28,8 +28,12 @@ import top.yogiczy.mytv.data.repositories.iptv.IptvHealthRepository
 import top.yogiczy.mytv.data.repositories.vod.VodLineSwitchPlanner
 import top.yogiczy.mytv.data.repositories.vod.VodLineResolutionMemory
 import top.yogiczy.mytv.data.repositories.vod.VodLocalRecordRepository
+import top.yogiczy.mytv.data.repositories.vod.VodOutroTriggerGuard
 import top.yogiczy.mytv.data.repositories.vod.VodPanPolicy
 import top.yogiczy.mytv.data.repositories.vod.VodResolutionBadge
+import top.yogiczy.mytv.data.repositories.vod.VodSkipConfig
+import top.yogiczy.mytv.data.repositories.vod.VodSkipPolicy
+import top.yogiczy.mytv.data.repositories.vod.VodSkipRepository
 import top.yogiczy.mytv.data.repositories.vod.VodWidescreenPolicy
 import top.yogiczy.mytv.data.repositories.vod.VodWidescreenProbe
 import top.yogiczy.mytv.data.utils.Constants
@@ -252,6 +256,22 @@ class LeanbackMainContentState(
     /** 起播后待执行的续播位置（毫秒，0 表示不续播），就绪后只执行一次 */
     private var pendingVodSeekMs = 0L
 
+    /** 当前点播的片头/片尾跳过配置（按 vodKey 整部剧共享，IO 加载完成后回写） */
+    private var _vodSkipConfig by mutableStateOf(VodSkipConfig())
+    val vodSkipConfig get() = _vodSkipConfig
+
+    /** 本次起播实际生效的跳过配置：null 表示仍在 IO 读取中（就绪后等读取完成再决定片头跳过） */
+    private var activeSkipConfig: VodSkipConfig? = null
+
+    /** 播放器是否已就绪等待执行起播定位（断点续播 / 片头跳过） */
+    private var vodReadyForStartSeek = false
+
+    /** 跳过配置异步读取任务：起播/退出时取消，避免旧影片配置回写 */
+    private var vodSkipConfigJob: Job? = null
+
+    /** 片尾自动切集防抖器：同一集只触发一次 */
+    private val outroTriggerGuard = VodOutroTriggerGuard()
+
     /** 长按左右键连续快进的任务（松开即取消），点播态专用 */
     private var vodSeekRepeatJob: Job? = null
 
@@ -437,9 +457,10 @@ class LeanbackMainContentState(
         })
 
         videoPlayerState.onReady {
-            // 点播：就绪后执行一次断点续播，并跳过直播侧的健康分/临时面板逻辑
+            // 点播：就绪后执行一次「片头跳过 / 断点续播」合并定位，并跳过直播侧的健康分/临时面板逻辑
             if (_isVodPlayback) {
-                applyPendingVodSeek()
+                vodReadyForStartSeek = true
+                tryApplyVodStartSeek()
                 return@onReady
             }
 
@@ -1146,6 +1167,9 @@ class LeanbackMainContentState(
         resetSwitchGuards()
 
         pendingVodSeekMs = request.startPositionMs.coerceAtLeast(0)
+        vodReadyForStartSeek = false
+        outroTriggerGuard.reset()
+        loadVodSkipConfigFor(request.vodKey)
         lastVodProgressSaveAt = 0L
         lastSavedVodPositionMs = -1L
         // 宽屏优选：用户主动起播/换线路时重置探测状态；探测自己触发的切换保留已试记录
@@ -1627,6 +1651,12 @@ class LeanbackMainContentState(
         _isVodPlaybackFailed = false
         _vodRequest = VodPlaybackRequest()
         pendingVodSeekMs = 0L
+        vodSkipConfigJob?.cancel()
+        vodSkipConfigJob = null
+        vodReadyForStartSeek = false
+        activeSkipConfig = null
+        _vodSkipConfig = VodSkipConfig()
+        outroTriggerGuard.reset()
         resetWidescreenProbe()
         cancelVodSeekInput()
         stopVodSeekRepeat()
@@ -1655,34 +1685,201 @@ class LeanbackMainContentState(
         changeCurrentIptv(_currentIptv, _currentIptvUrlIdx)
     }
 
-    /** 就绪后执行一次断点续播定位 */
-    private fun applyPendingVodSeek() {
-        val position = pendingVodSeekMs
-        pendingVodSeekMs = 0L
-        if (position <= 0) return
+    /**
+     * 读取当前点播影片的片头/片尾跳过配置（新片在 IO 线程加载，同一部剧复用内存缓存）
+     */
+    private fun loadVodSkipConfigFor(vodKey: String) {
+        vodSkipConfigJob?.cancel()
+        vodSkipConfigJob = null
+        if (vodKey.isBlank()) {
+            activeSkipConfig = VodSkipConfig()
+            return
+        }
+        val cached = _vodSkipConfig.takeIf { it.vodKey == vodKey }
+        if (cached != null) {
+            activeSkipConfig = cached
+            tryApplyVodStartSeek()
+            return
+        }
+        _vodSkipConfig = VodSkipConfig(vodKey = vodKey)
+        activeSkipConfig = null
+        vodSkipConfigJob = coroutineScope.launch {
+            val loaded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { VodSkipRepository.getConfig(vodKey) }
+                    .getOrDefault(VodSkipConfig(vodKey = vodKey))
+            }
+            if (_vodRequest.vodKey != vodKey) return@launch
+            _vodSkipConfig = loaded
+            activeSkipConfig = loaded
+            // 配置读回时播放器可能已就绪：补一次起播定位判定
+            tryApplyVodStartSeek()
+        }
+    }
 
-        // 换线路后新线路的总时长可能不同：位置超出结尾时夹到「结尾前 1 秒」，
-        // 避免一就绪就直接播完（时长未知时按原位置定位，交给播放器自行处理）
+    /**
+     * 就绪后执行一次起播定位：合并「片头自动跳过」与「断点续播」
+     * - 配置仍在 IO 读取中则等待读取完成后再执行
+     * - 已有续播进度 >= 片头终点：保持原进度；从头或进度 < 片头终点：跳到片头终点并提示
+     */
+    private fun tryApplyVodStartSeek() {
+        if (!_isVodPlayback || !vodReadyForStartSeek) return
+        val config = activeSkipConfig ?: return
+        vodReadyForStartSeek = false
+
+        val request = _vodRequest
         val duration = videoPlayerState.duration()
+        // 片头跳过仅对多集剧集生效；单集电影沿用原断点续播逻辑
+        val introMs = if (request.hasMultipleEpisode) config.introMs else 0L
+        val resolution = VodSkipPolicy.resolveIntroStart(
+            startPositionMs = pendingVodSeekMs,
+            introMs = introMs,
+            durationMs = duration,
+        )
+        pendingVodSeekMs = 0L
+
+        if (resolution.skip) {
+            // 换线路后总时长可能不同：位置超出结尾时夹到「结尾前 1 秒」
+            val target = if (duration > 0) {
+                resolution.targetPositionMs.coerceAtMost((duration - 1000L).coerceAtLeast(0L))
+            } else {
+                resolution.targetPositionMs
+            }
+            videoPlayerState.seekTo(target)
+            log.i("点播自动跳过片头：定位到 ${formatDuration(target)}")
+            LeanbackToastState.I.showToast(
+                "已跳过片头 ${formatDuration(resolution.skippedIntroMs)}"
+            )
+            return
+        }
+
+        val position = resolution.targetPositionMs
+        if (position <= 0L) return
         val target = if (duration > 0) {
-            position.coerceAtMost((duration - 1000).coerceAtLeast(0))
+            position.coerceAtMost((duration - 1000L).coerceAtLeast(0L))
         } else {
             position
         }
-
         videoPlayerState.seekTo(target)
         log.i("点播断点续播：定位到 ${formatDuration(target)}")
     }
 
     /**
-     * 点播进度落库（节流）
-     * 只在点播态且有有效位置时写入，按「影片 key + 集 key」归并，换线路也能续播
+     * 把当前播放位置设为片头时长（仅多集剧集可用；非法位置直接提示不写库）
+     */
+    fun setVodIntroAtCurrentPosition() {
+        val request = _vodRequest
+        if (!_isVodPlayback || !request.hasMultipleEpisode) return
+        val validation = VodSkipPolicy.validateIntro(
+            positionMs = videoPlayerState.currentPosition(),
+            durationMs = videoPlayerState.duration(),
+        )
+        if (!validation.ok) {
+            LeanbackToastState.I.showToast(validation.message)
+            return
+        }
+        val introMs = validation.valueMs
+        updateVodSkipConfig(
+            vodKey = request.vodKey,
+            toastText = "已设置片头 ${formatDuration(introMs)}",
+            action = { VodSkipRepository.setIntro(it, introMs) },
+        )
+    }
+
+    /** 清除当前影片的片头跳过设置 */
+    fun clearVodIntro() {
+        val request = _vodRequest
+        if (!_isVodPlayback || !request.hasMultipleEpisode) return
+        updateVodSkipConfig(
+            vodKey = request.vodKey,
+            toastText = "已清除片头设置",
+            action = { VodSkipRepository.clearIntro(it) },
+        )
+    }
+
+    /**
+     * 把当前距结尾的剩余时长设为片尾提前量（仅多集剧集可用；最后一个集除外仍可设置但不会自动切）
+     */
+    fun setVodOutroAtCurrentPosition() {
+        val request = _vodRequest
+        if (!_isVodPlayback || !request.hasMultipleEpisode) return
+        val validation = VodSkipPolicy.validateOutro(
+            positionMs = videoPlayerState.currentPosition(),
+            durationMs = videoPlayerState.duration(),
+        )
+        if (!validation.ok) {
+            LeanbackToastState.I.showToast(validation.message)
+            return
+        }
+        val outroMs = validation.valueMs
+        updateVodSkipConfig(
+            vodKey = request.vodKey,
+            toastText = "已设置片尾 ${formatDuration(outroMs)}",
+            action = { VodSkipRepository.setOutro(it, outroMs) },
+        )
+    }
+
+    /** 清除当前影片的片尾自动切集设置 */
+    fun clearVodOutro() {
+        val request = _vodRequest
+        if (!_isVodPlayback || !request.hasMultipleEpisode) return
+        updateVodSkipConfig(
+            vodKey = request.vodKey,
+            toastText = "已清除片尾设置",
+            action = { VodSkipRepository.clearOutro(it) },
+        )
+    }
+
+    /** 跳过配置写库统一走 IO 线程，成功后同步内存状态并提示 */
+    private fun updateVodSkipConfig(
+        vodKey: String,
+        toastText: String,
+        action: (String) -> VodSkipConfig,
+    ) {
+        if (vodKey.isBlank()) return
+        coroutineScope.launch {
+            val updated = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { action(vodKey) }.getOrNull()
+            }
+            if (updated == null) {
+                LeanbackToastState.I.showToast("保存失败，请重试")
+                return@launch
+            }
+            if (_vodRequest.vodKey == vodKey) {
+                _vodSkipConfig = updated
+                activeSkipConfig = updated
+            }
+            LeanbackToastState.I.showToast(toastText)
+        }
+    }
+
+    /**
+     * 点播进度落库（节流）与片尾自动切集（防抖：每集只触发一次，最后一集/暂停态不触发）
      */
     private fun handleVodProgress(positionMs: Long, durationMs: Long) {
         if (!_isVodPlayback) return
         if (positionMs <= 0) return
 
-        // 暂停态：位置不再推进，但总时长可能稍后才就绪，心跳里同步刷新暂停进度条
+        val request = _vodRequest
+        val hasNextEpisode = request.hasMultipleEpisode &&
+                request.episodeIndex < request.episodes.lastIndex
+        if (hasNextEpisode) {
+            val episodeKey = "${request.vodKey}#${request.episodeIndex}"
+            val triggered = outroTriggerGuard.tryTrigger(
+                episodeKey = episodeKey,
+                positionMs = positionMs,
+                durationMs = durationMs,
+                outroMs = _vodSkipConfig.outroMs,
+                hasNextEpisode = hasNextEpisode,
+                isPaused = _isVodPaused,
+            )
+            if (triggered) {
+                LeanbackToastState.I.showToast("已跳过片尾，自动播放下一集")
+                changeVodEpisodeToNext()
+                return
+            }
+        }
+
+        // 暂停态：位置不再推进，但总时长可能稍后就绪，心跳里同步刷新暂停进度条
         if (_isVodPaused) refreshVodPauseBar()
 
         saveVodProgress(force = false, positionMs = positionMs, durationMs = durationMs)

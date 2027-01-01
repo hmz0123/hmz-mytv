@@ -732,6 +732,11 @@ fun LeanbackMainContent(
                 onCycleSpeed = { mainContentState.cycleVodPlaybackSpeed() },
                 aspectRatioMode = videoAspectRatioMode,
                 onCycleAspectRatio = { mainContentState.cycleVideoAspectRatio() },
+                skipConfig = mainContentState.vodSkipConfig,
+                onSetIntro = { mainContentState.setVodIntroAtCurrentPosition() },
+                onClearIntro = { mainContentState.clearVodIntro() },
+                onSetOutro = { mainContentState.setVodOutroAtCurrentPosition() },
+                onClearOutro = { mainContentState.clearVodOutro() },
                 // 播放中主动换源：继承当前播放进度，并按集名对齐同一集
                 onLineSelect = { mainContentState.switchVodLine(it) },
                 isSoftwareDecode = videoPlayerState.isSoftwareDecode,
