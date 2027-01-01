@@ -42,8 +42,10 @@ import top.yogiczy.mytv.data.repositories.vod.VodLineSwitchPlanner
 import top.yogiczy.mytv.ui.rememberLeanbackChildPadding
 import top.yogiczy.mytv.ui.screens.leanback.components.LeanbackActionButton
 import top.yogiczy.mytv.ui.screens.leanback.main.components.formatSpeed
+import top.yogiczy.mytv.ui.screens.leanback.video.VideoAspectRatioPolicy
 import top.yogiczy.mytv.ui.theme.leanbackFocusHighlight
 import top.yogiczy.mytv.ui.theme.leanbackFocusedContentColor
+import top.yogiczy.mytv.ui.utils.SP
 import top.yogiczy.mytv.ui.utils.handleLeanbackKeyEvents
 
 /** 选集面板每行集数 */
@@ -64,6 +66,8 @@ fun LeanbackVodEpisodePanel(
     onRestart: () -> Unit = {},
     onExitVod: () -> Unit = {},
     onCycleSpeed: () -> Unit = {},
+    aspectRatioMode: SP.VideoPlayerAspectRatio = SP.VideoPlayerAspectRatio.ORIGINAL,
+    onCycleAspectRatio: () -> Unit = {},
     onLineSelect: (VodPlayLine) -> Unit = {},
     isSoftwareDecode: Boolean = false,
     onToggleDecoder: () -> Unit = {},
@@ -120,6 +124,10 @@ fun LeanbackVodEpisodePanel(
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 LeanbackActionButton(text = "从头播放本集", onSelect = onRestart)
                 LeanbackActionButton(text = "倍速 ${formatSpeed(speed)}", onSelect = onCycleSpeed)
+                LeanbackActionButton(
+                    text = "画面比例：${VideoAspectRatioPolicy.label(aspectRatioMode)}",
+                    onSelect = onCycleAspectRatio,
+                )
                 LeanbackActionButton(
                     text = if (isFavorite) "已收藏" else "收藏",
                     onSelect = onFavoriteToggle,

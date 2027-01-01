@@ -13,6 +13,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.yogiczy.mytv.data.entities.VodSource
 import top.yogiczy.mytv.data.repositories.vod.VodSourceRepository
+import top.yogiczy.mytv.ui.screens.leanback.video.VideoAspectRatioStore
 import top.yogiczy.mytv.ui.utils.SP
 
 class LeanbackSettingsViewModel : ViewModel() {
@@ -272,13 +273,18 @@ class LeanbackSettingsViewModel : ViewModel() {
             SP.videoPlayerLoadTimeout = value
         }
 
-    private var _videoPlayerAspectRatio by mutableStateOf(SP.videoPlayerAspectRatio)
+    private var _videoPlayerAspectRatio by mutableStateOf(VideoAspectRatioStore.mode.value)
     var videoPlayerAspectRatio: SP.VideoPlayerAspectRatio
         get() = _videoPlayerAspectRatio
         set(value) {
             _videoPlayerAspectRatio = value
-            SP.videoPlayerAspectRatio = value
+            VideoAspectRatioStore.set(value)
         }
+
+    /** 其他入口（直播面板/暂停栏/选集面板）切换画面比例后同步设置页展示，不重复写 SP */
+    fun syncVideoPlayerAspectRatio(mode: SP.VideoPlayerAspectRatio) {
+        if (_videoPlayerAspectRatio != mode) _videoPlayerAspectRatio = mode
+    }
 
     /**
      * 从 SP 重新读取点播源列表（用于同步扫码端推送的变更）

@@ -27,7 +27,6 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
@@ -59,6 +58,7 @@ import top.yogiczy.mytv.ui.screens.leanback.settings.LeanbackSettingsViewModel
 import top.yogiczy.mytv.ui.screens.leanback.toast.LeanbackToastState
 import top.yogiczy.mytv.ui.screens.leanback.update.LeanbackUpdateScreen
 import top.yogiczy.mytv.ui.screens.leanback.video.LeanbackVideoScreen
+import top.yogiczy.mytv.ui.screens.leanback.video.VideoAspectRatioStore
 import top.yogiczy.mytv.ui.screens.leanback.video.rememberLeanbackVideoPlayerState
 import top.yogiczy.mytv.ui.screens.leanback.vod.LeanbackVodEpisodePanel
 import top.yogiczy.mytv.ui.screens.leanback.vod.LeanbackVodPanNoticePanel
@@ -90,22 +90,16 @@ fun LeanbackMainContent(
     onExitVodToHome: () -> Unit = {},
     settingsViewModel: LeanbackSettingsViewModel = viewModel(),
 ) {
-    val configuration = LocalConfiguration.current
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
 
-    val videoPlayerState = rememberLeanbackVideoPlayerState(
-        defaultAspectRatioProvider = {
-            when (settingsViewModel.videoPlayerAspectRatio) {
-                SP.VideoPlayerAspectRatio.ORIGINAL -> null
-                SP.VideoPlayerAspectRatio.SIXTEEN_NINE -> 16f / 9f
-                SP.VideoPlayerAspectRatio.FOUR_THREE -> 4f / 3f
-                SP.VideoPlayerAspectRatio.AUTO -> {
-                    configuration.screenHeightDp.toFloat() / configuration.screenWidthDp.toFloat()
-                }
-            }
-        }
-    )
+    // 画面比例单真源：主状态/设置页/快捷面板/暂停栏/选集面板实时同步，写入 SP 立即生效
+    val videoAspectRatioMode by VideoAspectRatioStore.mode.collectAsState()
+    val videoPlayerState = rememberLeanbackVideoPlayerState()
+    LaunchedEffect(videoAspectRatioMode) {
+        videoPlayerState.applyAspectRatioMode(videoAspectRatioMode)
+        settingsViewModel.syncVideoPlayerAspectRatio(videoAspectRatioMode)
+    }
     val mainContentState = rememberLeanbackMainContentState(
         videoPlayerState = videoPlayerState,
         iptvGroupList = iptvGroupList,
@@ -579,8 +573,8 @@ fun LeanbackMainContent(
                         .padStart(2, '0')
                 },
                 videoPlayerMetadataProvider = { videoPlayerState.metadata },
-                videoPlayerAspectRatioProvider = { videoPlayerState.aspectRatio },
-                onChangeVideoPlayerAspectRatio = { videoPlayerState.aspectRatio = it },
+                videoPlayerAspectRatioProvider = { videoPlayerState.aspectRatioMode },
+                onCycleVideoAspectRatio = { mainContentState.cycleVideoAspectRatio() },
                 isSoftwareDecodeProvider = { videoPlayerState.isSoftwareDecode },
                 onToggleDecoder = { mainContentState.toggleDecoderMode() },
                 onBlacklistCurrentLine = { mainContentState.blacklistCurrentLine() },
@@ -674,6 +668,7 @@ fun LeanbackMainContent(
                         state = vodPauseBar,
                         request = mainContentState.vodRequest,
                         speed = mainContentState.vodPlaybackSpeed,
+                        aspectRatioMode = videoAspectRatioMode,
                         entryFocusRequester = pauseBarEntryFocusRequester,
                         isFavorite = isVodFavorite,
                         onFavoriteToggle = { toggleVodFavorite() },
@@ -709,6 +704,7 @@ fun LeanbackMainContent(
                             }
                         },
                         onCycleSpeed = { mainContentState.cycleVodPlaybackSpeed() },
+                        onCycleAspectRatio = { mainContentState.cycleVideoAspectRatio() },
                         onSeekDigit = { digit ->
                             mainContentState.inputVodSeekDigit(digit)
                             refocusVideoRoot()
@@ -734,6 +730,8 @@ fun LeanbackMainContent(
                 onEpisodeSelect = { mainContentState.playVodEpisode(it) },
                 onRestart = { mainContentState.restartVodEpisode() },
                 onCycleSpeed = { mainContentState.cycleVodPlaybackSpeed() },
+                aspectRatioMode = videoAspectRatioMode,
+                onCycleAspectRatio = { mainContentState.cycleVideoAspectRatio() },
                 // 播放中主动换源：继承当前播放进度，并按集名对齐同一集
                 onLineSelect = { mainContentState.switchVodLine(it) },
                 isSoftwareDecode = videoPlayerState.isSoftwareDecode,

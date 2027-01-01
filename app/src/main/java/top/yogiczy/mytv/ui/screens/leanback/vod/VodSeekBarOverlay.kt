@@ -34,9 +34,11 @@ import top.yogiczy.mytv.data.entities.VodPlaybackRequest
 import top.yogiczy.mytv.ui.screens.leanback.main.components.VodSeekBarState
 import top.yogiczy.mytv.ui.screens.leanback.main.components.formatDuration
 import top.yogiczy.mytv.ui.screens.leanback.main.components.formatSpeed
+import top.yogiczy.mytv.ui.screens.leanback.video.VideoAspectRatioPolicy
 import top.yogiczy.mytv.ui.theme.LeanbackTheme
 import top.yogiczy.mytv.ui.theme.leanbackFocusHighlight
 import top.yogiczy.mytv.ui.theme.leanbackFocusedContentColor
+import top.yogiczy.mytv.ui.utils.SP
 import top.yogiczy.mytv.ui.utils.handleLeanbackKeyEvents
 
 /**
@@ -194,6 +196,7 @@ fun LeanbackVodPauseBarOverlay(
     state: VodSeekBarState,
     request: VodPlaybackRequest,
     speed: Float,
+    aspectRatioMode: SP.VideoPlayerAspectRatio = SP.VideoPlayerAspectRatio.ORIGINAL,
     entryFocusRequester: FocusRequester,
     isFavorite: Boolean = false,
     onFavoriteToggle: () -> Unit = {},
@@ -203,6 +206,7 @@ fun LeanbackVodPauseBarOverlay(
     onNextEpisode: () -> Unit,
     onSwitchLine: () -> Unit,
     onCycleSpeed: () -> Unit,
+    onCycleAspectRatio: () -> Unit = {},
     onSeekDigit: (Int) -> Unit,
     onExitBar: () -> Unit,
     onBarFocusChanged: (Boolean) -> Unit,
@@ -225,6 +229,12 @@ fun LeanbackVodPauseBarOverlay(
             VodShortcutItem("prev", "上一集", canPrev, onPrevEpisode),
             VodShortcutItem("next", "下一集", canNext, onNextEpisode),
             VodShortcutItem("speed", "倍速 ${formatSpeed(speed)}", true, onCycleSpeed),
+            VodShortcutItem(
+                "aspect",
+                "比例：${VideoAspectRatioPolicy.label(aspectRatioMode)}",
+                true,
+                onCycleAspectRatio,
+            ),
             VodShortcutItem("favorite", if (isFavorite) "已收藏" else "收藏", true, onFavoriteToggle),
         )
     } else {
@@ -232,6 +242,12 @@ fun LeanbackVodPauseBarOverlay(
             VodShortcutItem("resume", "继续播放", true, onResume),
             VodShortcutItem("line", "切换线路", hasAlternativeLine, onSwitchLine),
             VodShortcutItem("speed", "倍速 ${formatSpeed(speed)}", true, onCycleSpeed),
+            VodShortcutItem(
+                "aspect",
+                "比例：${VideoAspectRatioPolicy.label(aspectRatioMode)}",
+                true,
+                onCycleAspectRatio,
+            ),
             VodShortcutItem("favorite", if (isFavorite) "已收藏" else "收藏", true, onFavoriteToggle),
         )
     }

@@ -24,7 +24,6 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.ButtonDefaults
@@ -38,8 +37,10 @@ import top.yogiczy.mytv.ui.screens.leanback.panel.components.LeanbackPanelIptvIn
 import top.yogiczy.mytv.ui.screens.leanback.panel.components.LeanbackPanelPlayerInfo
 import top.yogiczy.mytv.ui.screens.leanback.panel.rememberPanelAutoCloseState
 import top.yogiczy.mytv.ui.screens.leanback.quickpanel.components.LeanbackQuickPanelIptvChannelsDialog
+import top.yogiczy.mytv.ui.screens.leanback.video.VideoAspectRatioPolicy
 import top.yogiczy.mytv.ui.screens.leanback.video.player.LeanbackVideoPlayer
 import top.yogiczy.mytv.ui.theme.LeanbackTheme
+import top.yogiczy.mytv.ui.utils.SP
 import top.yogiczy.mytv.ui.utils.handleLeanbackKeyEvents
 import top.yogiczy.mytv.ui.utils.handleLeanbackUserAction
 
@@ -53,8 +54,8 @@ fun LeanbackQuickPanelScreen(
     currentProgrammesProvider: () -> EpgProgrammeCurrent? = { null },
     currentIptvChannelNoProvider: () -> String = { "" },
     videoPlayerMetadataProvider: () -> LeanbackVideoPlayer.Metadata = { LeanbackVideoPlayer.Metadata() },
-    videoPlayerAspectRatioProvider: () -> Float = { 16f / 9f },
-    onChangeVideoPlayerAspectRatio: (Float) -> Unit = {},
+    videoPlayerAspectRatioProvider: () -> SP.VideoPlayerAspectRatio = { SP.VideoPlayerAspectRatio.ORIGINAL },
+    onCycleVideoAspectRatio: () -> Unit = {},
     isSoftwareDecodeProvider: () -> Boolean = { false },
     onToggleDecoder: () -> Unit = {},
     onBlacklistCurrentLine: () -> Unit = {},
@@ -145,7 +146,7 @@ fun LeanbackQuickPanelScreen(
 
                     LeanbackQuickPanelActionVideoAspectRatio(
                         videoPlayerAspectRatioProvider = videoPlayerAspectRatioProvider,
-                        onChangeVideoPlayerAspectRatio = onChangeVideoPlayerAspectRatio,
+                        onCycleVideoAspectRatio = onCycleVideoAspectRatio,
                     )
 
                     // 解码器切换（直播/点播通用逻辑）：绿屏流不触发无画看门狗，只能由用户一键切软解
@@ -240,31 +241,14 @@ private fun LeanbackQuickPanelActionMultipleChannels(
 
 @Composable
 private fun LeanbackQuickPanelActionVideoAspectRatio(
-    videoPlayerAspectRatioProvider: () -> Float = { 16f / 9f },
-    onChangeVideoPlayerAspectRatio: (Float) -> Unit = {},
+    videoPlayerAspectRatioProvider: () -> SP.VideoPlayerAspectRatio = { SP.VideoPlayerAspectRatio.ORIGINAL },
+    onCycleVideoAspectRatio: () -> Unit = {},
 ) {
-    val configuration = LocalConfiguration.current
-    val screenAspectRatio =
-        configuration.screenWidthDp.toFloat() / configuration.screenHeightDp.toFloat()
     LeanbackQuickPanelButton(
         titleProvider = {
-            "画面比例 " + when (videoPlayerAspectRatioProvider()) {
-                16f / 9f -> "16:9"
-                4f / 3f -> "4:3"
-                screenAspectRatio -> "自动拉伸"
-                else -> "原始"
-            }
+            "画面比例：${VideoAspectRatioPolicy.label(videoPlayerAspectRatioProvider())}"
         },
-        onSelect = {
-            onChangeVideoPlayerAspectRatio(
-                when (videoPlayerAspectRatioProvider()) {
-                    16f / 9f -> 4f / 3f
-                    4f / 3f -> screenAspectRatio
-                    screenAspectRatio -> 16f / 9f
-                    else -> 16f / 9f
-                }
-            )
-        },
+        onSelect = onCycleVideoAspectRatio,
     )
 }
 

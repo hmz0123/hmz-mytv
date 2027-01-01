@@ -36,6 +36,8 @@ import top.yogiczy.mytv.data.utils.Constants
 import top.yogiczy.mytv.ui.screens.leanback.toast.LeanbackToastState
 import top.yogiczy.mytv.ui.screens.leanback.video.LeanbackPlayerRegistry
 import top.yogiczy.mytv.ui.screens.leanback.video.LeanbackVideoPlayerState
+import top.yogiczy.mytv.ui.screens.leanback.video.VideoAspectRatioPolicy
+import top.yogiczy.mytv.ui.screens.leanback.video.VideoAspectRatioStore
 import top.yogiczy.mytv.ui.screens.leanback.video.rememberLeanbackVideoPlayerState
 import top.yogiczy.mytv.ui.utils.SP
 import top.yogiczy.mytv.utils.Loggable
@@ -1569,8 +1571,7 @@ class LeanbackMainContentState(
      * 循环切换点播倍速（0.75x → 1.0x → 1.25x → 1.5x → 2.0x）
      * 倍速对直播流无意义，只在点播态可用；切到下一档立即生效并提示
      */
-    fun cycleVodPlaybackSpeed() {
-        if (!_isVodPlayback) return
+    fun cycleVodPlaybackSpeed() {        if (!_isVodPlayback) return
 
         val speeds = Constants.VOD_PLAYBACK_SPEEDS
         val nextIndex = (speeds.indexOfFirst { it == _vodPlaybackSpeed } + 1)
@@ -1579,6 +1580,16 @@ class LeanbackMainContentState(
         _vodPlaybackSpeed = next
         videoPlayerState.setPlaybackSpeed(next)
         LeanbackToastState.I.showToast("倍速 ${formatSpeed(next)}")
+    }
+
+    /**
+     * 循环切换画面比例（原始 → 16:9 → 4:3 → 自动拉伸 → 原始）
+     * 直播与点播通用：写入单真源并落 SP，当前画面立即生效，暂停栏/选集面板/直播面板/设置页实时同步
+     */
+    fun cycleVideoAspectRatio() {
+        val next = VideoAspectRatioStore.cycle()
+        videoPlayerState.applyAspectRatioMode(next)
+        LeanbackToastState.I.showToast("画面比例：${VideoAspectRatioPolicy.label(next)}")
     }
 
     /** 当前集从头播放 */

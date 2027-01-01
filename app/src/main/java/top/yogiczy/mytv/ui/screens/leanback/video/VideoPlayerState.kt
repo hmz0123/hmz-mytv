@@ -10,12 +10,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import top.yogiczy.mytv.ui.screens.leanback.video.player.LeanbackMedia3VideoPlayer
 import top.yogiczy.mytv.ui.screens.leanback.video.player.LeanbackVideoPlayer
+import top.yogiczy.mytv.ui.utils.SP
 
 /**
  * 播放器状态
@@ -23,10 +25,41 @@ import top.yogiczy.mytv.ui.screens.leanback.video.player.LeanbackVideoPlayer
 @Stable
 class LeanbackVideoPlayerState(
     private val instance: LeanbackVideoPlayer,
-    private val defaultAspectRatioProvider: () -> Float? = { null },
+    private val screenSizeProvider: () -> Pair<Int, Int> = { 0 to 0 },
 ) {
-    /** 视频宽高比 */
-    var aspectRatio by mutableFloatStateOf(16f / 9f)
+    /** 视频宽高比（SurfaceView 容器比例，宽/高） */
+    var aspectRatio by mutableFloatStateOf(
+        VideoAspectRatioPolicy.resolve(
+            mode = VideoAspectRatioStore.mode.value,
+            videoAspectRatio = null,
+            screenWidthDp = 0,
+            screenHeightDp = 0,
+        )
+    )
+
+    /** 当前画面比例档位（与全局设置/快捷面板/暂停栏/选集面板共用同一真源） */
+    var aspectRatioMode by mutableStateOf(VideoAspectRatioStore.mode.value)
+        private set
+
+    /** 当前片源真实宽高比（onVideoSizeChanged 更新）：切回「原始」时立即恢复，不等下一次回调 */
+    private var sourceAspectRatio: Float? = null
+
+    /** 切换画面比例档位：立即重算容器比例（不重建播放器、不打断播放） */
+    fun applyAspectRatioMode(mode: SP.VideoPlayerAspectRatio) {
+        aspectRatioMode = mode
+        refreshAspectRatio()
+    }
+
+    /** 按当前档位 + 片源真实宽高比 + 屏幕尺寸重算容器宽高比 */
+    private fun refreshAspectRatio() {
+        val (screenWidthDp, screenHeightDp) = screenSizeProvider()
+        aspectRatio = VideoAspectRatioPolicy.resolve(
+            mode = aspectRatioMode,
+            videoAspectRatio = sourceAspectRatio,
+            screenWidthDp = screenWidthDp,
+            screenHeightDp = screenHeightDp,
+        )
+    }
 
     /** 错误 */
     var error by mutableStateOf<String?>(null)
@@ -213,13 +246,9 @@ class LeanbackVideoPlayerState(
     fun initialize() {
         instance.initialize()
         instance.onResolution { width, height ->
-            val defaultAspectRatio = defaultAspectRatioProvider()
-
-            if (defaultAspectRatio == null) {
-                if (width > 0 && height > 0) aspectRatio = width.toFloat() / height
-            } else {
-                aspectRatio = defaultAspectRatio
-            }
+            // 只记录片源真实宽高比，不覆盖用户/全局选择的档位（换台、换片源分辨率后比例不被冲掉）
+            if (width > 0 && height > 0) sourceAspectRatio = width.toFloat() / height
+            refreshAspectRatio()
 
             // 上层（点播）据此识别 4:3 老画幅并优选宽屏线路
             onResolutionListeners.forEach { it.invoke(width, height) }
@@ -263,16 +292,18 @@ class LeanbackVideoPlayerState(
 }
 
 @Composable
-fun rememberLeanbackVideoPlayerState(
-    defaultAspectRatioProvider: () -> Float? = { null },
-): LeanbackVideoPlayerState {
+fun rememberLeanbackVideoPlayerState(): LeanbackVideoPlayerState {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val configuration = LocalConfiguration.current
     val coroutineScope = rememberCoroutineScope()
     val state = remember {
         LeanbackVideoPlayerState(
             LeanbackMedia3VideoPlayer(context, coroutineScope),
-            defaultAspectRatioProvider = defaultAspectRatioProvider,
+            // 自动拉伸档位按当前屏幕宽高计算（配置变化时由刷新逻辑重新读取最新 configuration）
+            screenSizeProvider = {
+                configuration.screenWidthDp to configuration.screenHeightDp
+            },
         )
     }
 
