@@ -705,6 +705,11 @@ fun LeanbackMainContent(
                         },
                         onCycleSpeed = { mainContentState.cycleVodPlaybackSpeed() },
                         onCycleAspectRatio = { mainContentState.cycleVideoAspectRatio() },
+                        skipConfig = mainContentState.vodSkipConfig,
+                        onSetIntro = { mainContentState.setVodIntroAtCurrentPosition() },
+                        onClearIntro = { mainContentState.clearVodIntro() },
+                        onSetOutro = { mainContentState.setVodOutroAtCurrentPosition() },
+                        onClearOutro = { mainContentState.clearVodOutro() },
                         onSeekDigit = { digit ->
                             mainContentState.inputVodSeekDigit(digit)
                             refocusVideoRoot()

@@ -31,6 +31,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import top.yogiczy.mytv.data.entities.VodPlaybackRequest
+import top.yogiczy.mytv.data.repositories.vod.VodSkipConfig
 import top.yogiczy.mytv.ui.screens.leanback.main.components.VodSeekBarState
 import top.yogiczy.mytv.ui.screens.leanback.main.components.formatDuration
 import top.yogiczy.mytv.ui.screens.leanback.main.components.formatSpeed
@@ -165,7 +166,7 @@ private fun LeanbackVodShortcutButton(
             }
             .leanbackFocusHighlight(isFocused, shape)
             .focusable()
-            .padding(horizontal = 10.dp, vertical = 7.dp)
+            .padding(horizontal = 8.dp, vertical = 7.dp)
             .handleLeanbackKeyEvents(onSelect = onSelect),
         contentAlignment = Alignment.Center,
     ) {
@@ -207,6 +208,11 @@ fun LeanbackVodPauseBarOverlay(
     onSwitchLine: () -> Unit,
     onCycleSpeed: () -> Unit,
     onCycleAspectRatio: () -> Unit = {},
+    skipConfig: VodSkipConfig = VodSkipConfig(),
+    onSetIntro: () -> Unit = {},
+    onClearIntro: () -> Unit = {},
+    onSetOutro: () -> Unit = {},
+    onClearOutro: () -> Unit = {},
     onSeekDigit: (Int) -> Unit,
     onExitBar: () -> Unit,
     onBarFocusChanged: (Boolean) -> Unit,
@@ -229,6 +235,21 @@ fun LeanbackVodPauseBarOverlay(
             VodShortcutItem("prev", "上一集", canPrev, onPrevEpisode),
             VodShortcutItem("next", "下一集", canNext, onNextEpisode),
             VodShortcutItem("speed", "倍速 ${formatSpeed(speed)}", true, onCycleSpeed),
+            // 片头/片尾跳过设置：仅多集剧集显示，短按切换设置/清除，暂停条保持显示
+            VodShortcutItem(
+                "intro",
+                if (skipConfig.introMs > 0L) "片头：${formatDuration(skipConfig.introMs)}"
+                else "片头：未设",
+                true,
+                if (skipConfig.introMs > 0L) onClearIntro else onSetIntro,
+            ),
+            VodShortcutItem(
+                "outro",
+                if (skipConfig.outroMs > 0L) "片尾：${formatDuration(skipConfig.outroMs)}"
+                else "片尾：未设",
+                true,
+                if (skipConfig.outroMs > 0L) onClearOutro else onSetOutro,
+            ),
             VodShortcutItem(
                 "aspect",
                 "比例：${VideoAspectRatioPolicy.label(aspectRatioMode)}",

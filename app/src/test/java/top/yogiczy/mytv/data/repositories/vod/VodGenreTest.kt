@@ -105,4 +105,29 @@ class VodGenreTest {
         // 「全部」始终保持不变
         assertEquals(VodGenre.ALL, VodGenreClassifier.resolveSelection(VodGenre.ALL, mixed))
     }
+
+    @Test
+    fun `类型胶囊栏一旦出现即锁存显示直至显式复位`() {
+        val latch = VodGenreBarLatch()
+        val singleType = listOf(card("西游记", contentType = "剧集"))
+        val mixed = singleType + listOf(card("西游记之大圣归来", contentType = "电影"))
+
+        // 初始只有单一类型：不显示
+        assertFalse(latch.update(singleType))
+        assertFalse(latch.isLatched)
+
+        // 流式批次补到多类型：显示并锁定
+        assertTrue(latch.update(mixed))
+        assertTrue(latch.isLatched)
+
+        // 后续批次又只剩单一类型：仍保持显示，避免胶囊栏与下方网格上下跳动
+        assertTrue(latch.update(singleType))
+        assertTrue(latch.isLatched)
+
+        // 清空/新搜索/切换匹配模式复位后才允许重新隐藏
+        latch.reset()
+        assertFalse(latch.isLatched)
+        assertFalse(latch.update(singleType))
+        assertTrue(latch.update(mixed))
+    }
 }

@@ -174,7 +174,7 @@ private fun LeanbackContinueWatchingCard(
     ) {
         Box(
             modifier = Modifier
-                .height(120.dp)
+                .height(108.dp)
                 .aspectRatio(2f / 3f)
                 .clip(RoundedCornerShape(8.dp))
                 .background(MaterialTheme.colorScheme.surfaceVariant),

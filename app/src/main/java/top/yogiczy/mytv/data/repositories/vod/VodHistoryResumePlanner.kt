@@ -2,6 +2,7 @@ package top.yogiczy.mytv.data.repositories.vod
 
 import top.yogiczy.mytv.data.entities.VodEpisode
 import top.yogiczy.mytv.data.entities.VodPlaybackProgress
+import top.yogiczy.mytv.data.entities.VodPlayLine
 import top.yogiczy.mytv.data.entities.VodPlaybackRequest
 import top.yogiczy.mytv.data.entities.VodPosterItem
 
@@ -57,5 +58,40 @@ object VodHistoryResumePlanner {
             // 历史条目本身就是完整收藏载体，播放器可直接切换收藏
             favoriteItem = item,
         )
+    }
+
+    /**
+     * 直达续播起播后，用后台补拉到的完整线路/分集回填当前播放请求（不中断当前播放）：
+     * - 优先按线路名匹配当前线路，其次按当前播放地址匹配；
+     * - 回填分集列表并用 [VodLineSwitchPlanner.resolveEpisodeIndex] 按集名对齐当前集下标；
+     * - 当前 playUrl / lineName / 片名 / 播放进度保持不变，只把 episodes / lines 补全；
+     * - 没有任何可用线路或分集时返回 null，由上层保持原请求不动。
+     */
+    fun mergeBackfill(
+        current: VodPlaybackRequest,
+        fetchedLines: List<VodPlayLine>,
+    ): VodPlaybackRequest? {
+        if (fetchedLines.isEmpty()) return null
+        val playableLines = fetchedLines.filter { it.episodes.isNotEmpty() }
+        if (playableLines.isEmpty()) return null
+
+        val matchedLine = playableLines.firstOrNull { it.name == current.lineName }
+            ?: playableLines.firstOrNull { line ->
+                line.episodes.any { it.url == current.playUrl }
+            }
+            ?: playableLines.firstOrNull { it.episodes.size > 1 }
+            ?: return null
+
+        val alignedIndex = VodLineSwitchPlanner.resolveEpisodeIndex(
+            currentEpisodeName = current.currentEpisode.name,
+            currentIndex = current.episodeIndex,
+            episodes = matchedLine.episodes,
+        )
+        val merged = current.copy(
+            episodes = matchedLine.episodes,
+            episodeIndex = alignedIndex,
+            lines = fetchedLines,
+        )
+        return merged
     }
 }

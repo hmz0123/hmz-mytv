@@ -74,9 +74,9 @@ fun LeanbackVodRecordScreen(
             TvLazyVerticalGrid(
                 columns = TvGridCells.Fixed(POSTER_WALL_COLUMNS),
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 4.dp, end = 4.dp, bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                contentPadding = PaddingValues(start = 4.dp, end = 4.dp, bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 itemsIndexed(items) { index, item ->
                     LeanbackPosterCard(

@@ -25,11 +25,13 @@ import top.yogiczy.mytv.data.entities.VodPlaybackProgress
 import top.yogiczy.mytv.data.entities.VodPlayLine
 import top.yogiczy.mytv.data.entities.VodPlaybackRequest
 import top.yogiczy.mytv.data.repositories.iptv.IptvHealthRepository
+import top.yogiczy.mytv.data.repositories.vod.VodHistoryResumePlanner
 import top.yogiczy.mytv.data.repositories.vod.VodLineSwitchPlanner
 import top.yogiczy.mytv.data.repositories.vod.VodLineResolutionMemory
 import top.yogiczy.mytv.data.repositories.vod.VodLocalRecordRepository
 import top.yogiczy.mytv.data.repositories.vod.VodOutroTriggerGuard
 import top.yogiczy.mytv.data.repositories.vod.VodPanPolicy
+import top.yogiczy.mytv.data.repositories.vod.VodRepository
 import top.yogiczy.mytv.data.repositories.vod.VodResolutionBadge
 import top.yogiczy.mytv.data.repositories.vod.VodSkipConfig
 import top.yogiczy.mytv.data.repositories.vod.VodSkipPolicy
@@ -271,6 +273,15 @@ class LeanbackMainContentState(
 
     /** 片尾自动切集防抖器：同一集只触发一次 */
     private val outroTriggerGuard = VodOutroTriggerGuard()
+
+    /** 点播仓库：历史直达续播后台补拉完整分集/线路使用 */
+    private val vodRepository = VodRepository()
+
+    /** 历史直达续播的分集/线路回填任务：退出点播/换片时取消 */
+    private var vodBackfillJob: Job? = null
+
+    /** 回填后补做片头跳过是否已处理：每次起播/退出复位 */
+    private var backfillIntroSkipHandled = false
 
     /** 长按左右键连续快进的任务（松开即取消），点播态专用 */
     private var vodSeekRepeatJob: Job? = null
@@ -1168,8 +1179,10 @@ class LeanbackMainContentState(
 
         pendingVodSeekMs = request.startPositionMs.coerceAtLeast(0)
         vodReadyForStartSeek = false
+        backfillIntroSkipHandled = false
         outroTriggerGuard.reset()
         loadVodSkipConfigFor(request.vodKey)
+        startHistoryBackfillIfNeeded(request)
         lastVodProgressSaveAt = 0L
         lastSavedVodPositionMs = -1L
         // 宽屏优选：用户主动起播/换线路时重置探测状态；探测自己触发的切换保留已试记录
@@ -1653,7 +1666,10 @@ class LeanbackMainContentState(
         pendingVodSeekMs = 0L
         vodSkipConfigJob?.cancel()
         vodSkipConfigJob = null
+        vodBackfillJob?.cancel()
+        vodBackfillJob = null
         vodReadyForStartSeek = false
+        backfillIntroSkipHandled = false
         activeSkipConfig = null
         _vodSkipConfig = VodSkipConfig()
         outroTriggerGuard.reset()
@@ -1713,7 +1729,77 @@ class LeanbackMainContentState(
             activeSkipConfig = loaded
             // 配置读回时播放器可能已就绪：补一次起播定位判定
             tryApplyVodStartSeek()
+            // 历史续播回填已完成但配置此时才读回：补做一次片头跳过判定
+            applyBackfilledIntroSkipIfNeeded()
         }
+    }
+
+    /**
+     * 历史「直达续播」请求只带了单集直链：后台按片名/年份/形态补拉完整分集与候选线路，
+     * 每到达一批累计快照就合并回填到当前请求（不调用 prepare，不中断播放）
+     */
+    private fun startHistoryBackfillIfNeeded(request: VodPlaybackRequest) {
+        vodBackfillJob?.cancel()
+        vodBackfillJob = null
+        val item = request.favoriteItem ?: return
+        if (!request.fromHistoryDirect) return
+        if (request.episodes.size > 1 || request.lines.isNotEmpty()) return
+        if (item.name.isBlank()) return
+
+        val baseVodKey = request.vodKey
+        val basePlayUrl = request.playUrl
+        vodBackfillJob = coroutineScope.launch {
+            runCatching {
+                vodRepository.getVodPlayLinesFlow(
+                    keyword = item.name,
+                    contentType = item.contentType,
+                    targetYear = item.year,
+                ).collect { partial ->
+                    if (!_isVodPlayback) return@collect
+                    val current = _vodRequest
+                    // 用户已换片/换集/换线路：放弃本次回填，避免覆盖当前请求
+                    if (current.vodKey != baseVodKey || current.playUrl != basePlayUrl) return@collect
+                    val merged = VodHistoryResumePlanner.mergeBackfill(current, partial)
+                        ?: return@collect
+                    if (merged != current) {
+                        _vodRequest = merged
+                        applyBackfilledIntroSkipIfNeeded()
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * 历史续播回填出完整分集后，补做一次片头跳过判定（仅当仍在片头区间且配置了片头时长时）
+     */
+    private fun applyBackfilledIntroSkipIfNeeded() {
+        if (backfillIntroSkipHandled) return
+        if (!_isVodPlayback) return
+        val request = _vodRequest
+        if (!request.fromHistoryDirect || !request.hasMultipleEpisode) return
+        if (_isVodPaused) return
+        val config = activeSkipConfig ?: _vodSkipConfig.takeIf { it.vodKey == request.vodKey } ?: return
+        if (config.introMs <= 0L) return
+        backfillIntroSkipHandled = true
+
+        val duration = videoPlayerState.duration()
+        val resolution = VodSkipPolicy.resolveIntroStart(
+            startPositionMs = videoPlayerState.currentPosition().coerceAtLeast(0L),
+            introMs = config.introMs,
+            durationMs = duration,
+        )
+        if (!resolution.skip) return
+        val target = if (duration > 0) {
+            resolution.targetPositionMs.coerceAtMost((duration - 1000L).coerceAtLeast(0L))
+        } else {
+            resolution.targetPositionMs
+        }
+        videoPlayerState.seekTo(target)
+        log.i("历史续播回填后自动跳过片头：定位到 ${formatDuration(target)}")
+        LeanbackToastState.I.showToast(
+            "已跳过片头 ${formatDuration(resolution.skippedIntroMs)}"
+        )
     }
 
     /**

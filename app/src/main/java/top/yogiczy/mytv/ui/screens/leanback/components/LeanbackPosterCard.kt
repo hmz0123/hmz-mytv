@@ -86,8 +86,8 @@ fun LeanbackPosterCard(
             .leanbackFocusOutline(isFocused)
             .focusable()
             .handleLeanbackKeyEvents(onSelect = onSelect)
-            .padding(bottom = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+            .padding(bottom = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Box(
             modifier = Modifier

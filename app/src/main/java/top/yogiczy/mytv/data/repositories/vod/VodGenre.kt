@@ -81,3 +81,30 @@ object VodGenreClassifier {
         return if (items.any { classify(it) == current }) current else VodGenre.ALL
     }
 }
+
+/**
+ * 类型过滤胶囊栏防闪烁锁存（纯状态机，可单测）
+ *
+ * 流式搜索批次到达过程中，卡片类型数可能在 1 与 ≥2 之间波动，导致胶囊栏反复显示/隐藏、
+ * 下方海报网格被上下顶动。这里采用「一旦出现可选分类即锁定显示」策略：
+ * - 首次出现至少 2 个有结果的类型后持续返回 true；
+ * - 胶囊数量与类别仍由调用方按最新列表实时计算（0 条类别照常隐藏、选中类型归零自动回退全部）；
+ * - 仅在清空 / 新搜索 / 切换匹配模式时由调用方 [reset] 复位。
+ */
+class VodGenreBarLatch {
+    private var latched: Boolean = false
+
+    val isLatched: Boolean get() = latched
+
+    /** 根据最新匹配结果更新锁存并返回当前是否显示整排胶囊 */
+    fun update(items: List<VodAggregatedItem>): Boolean {
+        if (!latched && VodGenreClassifier.hasFilterChoices(items)) {
+            latched = true
+        }
+        return latched
+    }
+
+    fun reset() {
+        latched = false
+    }
+}

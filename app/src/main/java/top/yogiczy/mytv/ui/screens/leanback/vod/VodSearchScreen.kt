@@ -79,6 +79,7 @@ import top.yogiczy.mytv.data.entities.VodPlaybackRequest
 import top.yogiczy.mytv.data.entities.VodPlayLine
 import top.yogiczy.mytv.data.entities.VodPosterItem
 import top.yogiczy.mytv.data.repositories.vod.VodGenre
+import top.yogiczy.mytv.data.repositories.vod.VodGenreBarLatch
 import top.yogiczy.mytv.data.repositories.vod.VodGenreClassifier
 import top.yogiczy.mytv.data.repositories.vod.VodLineSpeed
 import top.yogiczy.mytv.data.repositories.vod.VodLineStatus
@@ -223,9 +224,10 @@ fun LeanbackVodSearchScreen(
     var genreFilter by remember { mutableStateOf(VodGenre.ALL) }
     // 每次新进入搜索页默认仅同名严格匹配；用户可手动切换包含词
     var matchMode by remember { mutableStateOf(VodSearchMatchMode.STRICT) }
-    // 类型过滤胶囊与可见性：只显示有结果的类型；单一类型时整排隐藏
+    // 类型过滤胶囊与可见性：只显示有结果的类型；一旦出现可选分类即锁存整排显示，避免流式批次闪烁
+    val genreBarLatch = remember { VodGenreBarLatch() }
     val genreTabs = VodGenreClassifier.tabs(matchFilteredList)
-    val showGenreBar = VodGenreClassifier.hasFilterChoices(matchFilteredList)
+    val showGenreBar = genreBarLatch.update(matchFilteredList)
     var selectedItem by remember { mutableStateOf<VodAggregatedItem?>(null) }
     // 收藏版本号：任意页面切换收藏后实时重算当前线路视图按钮文案
     val favoriteVersion by VodLocalRecordRepository.favoriteVersion.collectAsState()
@@ -276,7 +278,6 @@ fun LeanbackVodSearchScreen(
     val favoriteFocusRequester = remember { FocusRequester() }
     val firstChipFocusRequester = remember { FocusRequester() }
     val firstResultFocusRequester = remember { FocusRequester() }
-    val firstLineFocusRequester = remember { FocusRequester() }
     val restorePosterFocusRequester = remember { FocusRequester() }
     val lineViewBackFocusRequester = remember { FocusRequester() }
     val lineViewTestAllFocusRequester = remember { FocusRequester() }
@@ -326,6 +327,26 @@ fun LeanbackVodSearchScreen(
         }
     }
 
+    /**
+     * 滚动到指定线路并按「线路稳定 key」交焦：
+     * 线路列表排序后节点会换位，不再把 requester 绑在 index 0；先 scrollToItem 保证懒列表
+     * 把目标节点挂载出来，再按 key 缓存 requester 重试交焦，避免重排期间偶尔落不下去。
+     */
+    fun focusLineAt(index: Int = 0) {
+        if (lineList.isEmpty()) return
+        val targetIndex = index.coerceIn(0, lineList.lastIndex)
+        val key = vodLineKey(lineList[targetIndex].item)
+        coroutineScope.launch {
+            runCatching { lineListState.scrollToItem(targetIndex) }
+            delay(16)
+            val requester = lineFocusRequesters.getOrPut(key) { FocusRequester() }
+            for (i in 0 until 10) {
+                if (runCatching { requester.requestFocus() }.isSuccess) break
+                delay(40)
+            }
+        }
+    }
+
     /** 每个类型胶囊独立 FocusRequester：按类型缓存，返回/交焦时精确定位 */
     fun genreFocusRequesterOf(genre: VodGenre): FocusRequester =
         genreFocusRequesters.getOrPut(genre) { FocusRequester() }
@@ -360,7 +381,7 @@ fun LeanbackVodSearchScreen(
     // 会话还原时不抢首条焦点，由下方 restoreLineFocusKey 效果负责精确回焦
     LaunchedEffect(lineViewKey) {
         if (lineViewKey != null && restoreLineFocusKey == null) {
-            requestFocusWithRetry(firstLineFocusRequester)
+            focusLineAt(0)
         }
     }
 
@@ -400,12 +421,8 @@ fun LeanbackVodSearchScreen(
         val key = restoreLineFocusKey ?: return@LaunchedEffect
         if (lineList.isEmpty()) return@LaunchedEffect
         val index = lineList.indexOfFirst { vodLineKey(it.item) == key }.let { if (it >= 0) it else 0 }
-        // 先滚到目标行，确保懒列表把该行挂载出来，再请求焦点
-        runCatching { lineListState.scrollToItem(index) }
-        val targetKey = vodLineKey(lineList[index].item)
-        val target = if (index == 0) firstLineFocusRequester
-        else lineFocusRequesters.getOrPut(targetKey) { FocusRequester() }
-        requestFocusWithRetry(target)
+        // 先滚到目标行，确保懒列表把该行挂载出来，再按稳定 key 回焦
+        focusLineAt(index)
         restoreLineFocusKey = null
     }
 
@@ -429,18 +446,20 @@ fun LeanbackVodSearchScreen(
     }
 
     /** 顶部控制栏按 ↓：优先落到类型过滤胶囊行，其次首张结果 / 空态按钮 / 联想词 / 搜索按钮 */
-    fun focusBelowTopBar(): FocusRequester = when {
-        // 线路视图下海报墙与类型胶囊行都不渲染，直接进入线路列表 / 返回按钮
-        lineViewKey != null && lineList.isNotEmpty() -> firstLineFocusRequester
-        lineViewKey != null -> lineViewBackFocusRequester
-        searchStarted && showGenreBar -> genreFocusRequesterOf(genreFilter)
-        searchStarted && resultList.isNotEmpty() -> firstResultFocusRequester
-        searchStarted && !searching && resultList.isEmpty() && containsCandidateCount() > 0 ->
-            emptySwitchFocusRequester
-        searchStarted && suggestionList.isNotEmpty() -> firstChipFocusRequester
-        !searchStarted && (historyList.isNotEmpty() || suggestionList.isNotEmpty()) ->
-            firstChipFocusRequester
-        else -> searchButtonFocusRequester
+    fun focusContentBelowTopBar() {
+        when {
+            // 线路视图下海报墙与类型胶囊行都不渲染，滚动后按稳定 key 进入线路列表 / 返回按钮
+            lineViewKey != null && lineList.isNotEmpty() -> focusLineAt(0)
+            lineViewKey != null -> requestFocusWithRetry(lineViewBackFocusRequester)
+            searchStarted && showGenreBar -> requestFocusWithRetry(genreFocusRequesterOf(genreFilter))
+            searchStarted && resultList.isNotEmpty() -> requestFocusWithRetry(firstResultFocusRequester)
+            searchStarted && !searching && resultList.isEmpty() && containsCandidateCount() > 0 ->
+                requestFocusWithRetry(emptySwitchFocusRequester)
+            searchStarted && suggestionList.isNotEmpty() -> requestFocusWithRetry(firstChipFocusRequester)
+            !searchStarted && (historyList.isNotEmpty() || suggestionList.isNotEmpty()) ->
+                requestFocusWithRetry(firstChipFocusRequester)
+            else -> requestFocusWithRetry(searchButtonFocusRequester)
+        }
     }
 
     /** 类型胶囊按 ↑：回顶部匹配模式开关（线路视图/隐藏时回搜索按钮） */
@@ -449,7 +468,6 @@ fun LeanbackVodSearchScreen(
 
     /** 输入法收起后的焦点落点：内容区无任何可用项时兜底回顶部「搜索」按钮 */
     fun focusRestoreTarget(): FocusRequester = when {
-        lineViewKey != null && lineList.isNotEmpty() -> firstLineFocusRequester
         lineViewKey != null -> lineViewBackFocusRequester
         searchStarted && resultList.isNotEmpty() -> firstResultFocusRequester
         // 严格模式 0 条但包含词仍有候选：焦点落到空态快捷切换按钮
@@ -511,27 +529,31 @@ fun LeanbackVodSearchScreen(
         }
     }
 
-    LaunchedEffect(
-        pendingFocusRestore, focusResultList, focusLineList,
-        historyList, suggestionList, resultList, lineList, lineViewKey,
-    ) {
-        if (pendingFocusRestore) {
-            if (imeVisible) return@LaunchedEffect
-            val target = focusRestoreTarget()
-            for (i in 0 until 6) {
-                if (runCatching { target.requestFocus() }.isSuccess) {
-                    pendingFocusRestore = false
-                    break
-                }
-                delay(40)
-            }
-            // 内容节点迟迟没挂载时也不能丢焦点：最终兜底回顶部「搜索」按钮
-            if (pendingFocusRestore) {
-                runCatching { searchButtonFocusRequester.requestFocus() }
-                pendingFocusRestore = false
-            }
+    LaunchedEffect(pendingFocusRestore, imeVisible, lineViewKey) {
+        if (!pendingFocusRestore) return@LaunchedEffect
+        // 输入法窗口尚未真正收起时先等待：imeVisible 变化会重启本效果，绝不留下永久脏标记
+        if (imeVisible) return@LaunchedEffect
+        if (lineViewKey != null) {
+            pendingFocusRestore = false
+            focusLineAt(0)
+            return@LaunchedEffect
         }
+        val target = focusRestoreTarget()
+        for (i in 0 until 6) {
+            if (runCatching { target.requestFocus() }.isSuccess) {
+                pendingFocusRestore = false
+                break
+            }
+            delay(40)
+        }
+        // 内容节点迟迟没挂载时也不能丢焦点：最终兜底回顶部「搜索」按钮
+        if (pendingFocusRestore) {
+            runCatching { searchButtonFocusRequester.requestFocus() }
+            pendingFocusRestore = false
+        }
+    }
 
+    LaunchedEffect(focusResultList, resultList) {
         if (focusResultList && resultList.isNotEmpty()) {
             for (i in 0 until 6) {
                 if (runCatching { firstResultFocusRequester.requestFocus() }.isSuccess) break
@@ -539,12 +561,11 @@ fun LeanbackVodSearchScreen(
             }
             focusResultList = false
         }
+    }
 
+    LaunchedEffect(focusLineList, lineList, lineViewKey) {
         if (focusLineList && lineList.isNotEmpty()) {
-            for (i in 0 until 6) {
-                if (runCatching { firstLineFocusRequester.requestFocus() }.isSuccess) break
-                delay(40)
-            }
+            focusLineAt(0)
             focusLineList = false
         }
     }
@@ -647,6 +668,7 @@ fun LeanbackVodSearchScreen(
         matchFilteredList = recomputed
         // 切换匹配模式后类型筛选重置为「全部」，避免沿用旧类型导致结果空缺
         genreFilter = VodGenre.ALL
+        genreBarLatch.reset()
         resultList = recomputed
 
         val selectedKey = selectedItem?.stableKey
@@ -718,6 +740,7 @@ fun LeanbackVodSearchScreen(
         allAggregated = emptyList()
         matchFilteredList = emptyList()
         genreFilter = VodGenre.ALL
+        genreBarLatch.reset()
         selectedItem = null
         lineList = emptyList()
         hasAutoFocusedResult = false
@@ -1103,6 +1126,7 @@ fun LeanbackVodSearchScreen(
                         allAggregated = emptyList()
                         matchFilteredList = emptyList()
                         genreFilter = VodGenre.ALL
+                        genreBarLatch.reset()
                         searchingKeyword = ""
                         hasAutoFocusedResult = false
                         supplementingSearch = false
@@ -1117,7 +1141,7 @@ fun LeanbackVodSearchScreen(
                     text = if (searching) "搜索中…" else "搜索",
                     modifier = Modifier.width(110.dp).height(52.dp),
                     focusRequester = searchButtonFocusRequester,
-                    onDownNavigate = { requestFocusWithRetry(focusBelowTopBar()) },
+                    onDownNavigate = { focusContentBelowTopBar() },
                     onSelect = { search() },
                 )
                 // 匹配模式两态开关：线路视图下隐藏，避免切换后选中卡片消失破坏当前视图
@@ -1127,7 +1151,7 @@ fun LeanbackVodSearchScreen(
                         modifier = Modifier.width(150.dp).height(52.dp),
                         focusRequester = matchModeFocusRequester,
                         left = searchButtonFocusRequester,
-                        onDownNavigate = { requestFocusWithRetry(focusBelowTopBar()) },
+                        onDownNavigate = { focusContentBelowTopBar() },
                         onSelect = {
                             val nextMode = if (matchMode == VodSearchMatchMode.STRICT) {
                                 VodSearchMatchMode.CONTAINS
@@ -1153,7 +1177,7 @@ fun LeanbackVodSearchScreen(
                     backFocusRequester = lineViewBackFocusRequester,
                     testAllFocusRequester = lineViewTestAllFocusRequester,
                     favoriteFocusRequester = favoriteFocusRequester,
-                    firstLineFocusRequester = firstLineFocusRequester,
+                    onFocusFirstLine = { focusLineAt(0) },
                     focusRequesterFor = { key -> lineFocusRequesters.getOrPut(key) { FocusRequester() } },
                     requestFocus = { target -> requestFocusWithRetry(target) },
                     onBack = { backToPosters() },
@@ -1229,9 +1253,9 @@ fun LeanbackVodSearchScreen(
                             modifier = Modifier.fillMaxSize(),
                             // 状态提到视图外：海报墙 ↔ 线路视图切换后滚动位置与焦点都不丢
                             state = gridState,
-                            contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            contentPadding = PaddingValues(top = 6.dp, bottom = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             // 归并稳定 key：流式回填年份时也不会重建卡片、不会抢走焦点
                             itemsIndexed(
@@ -1569,7 +1593,7 @@ private fun LeanbackVodSearchLineView(
     backFocusRequester: FocusRequester,
     testAllFocusRequester: FocusRequester,
     favoriteFocusRequester: FocusRequester,
-    firstLineFocusRequester: FocusRequester,
+    onFocusFirstLine: () -> Unit = {},
     focusRequesterFor: (String) -> FocusRequester = { FocusRequester() },
     requestFocus: (FocusRequester) -> Unit = {},
     onBack: () -> Unit = {},
@@ -1594,20 +1618,18 @@ private fun LeanbackVodSearchLineView(
                 text = if (testing) "测速中…" else "全部测速并排序",
                 focusRequester = testAllFocusRequester,
                 right = favoriteFocusRequester,
-                down = firstLineFocusRequester,
                 left = backFocusRequester,
                 // 返回按钮 ↔ 测速按钮 ↔ 收藏按钮 ↔ 线路列表：焦点落点完全可预测
                 onLeftNavigate = { requestFocus(backFocusRequester) },
-                onDownNavigate = { requestFocus(firstLineFocusRequester) },
+                onDownNavigate = { onFocusFirstLine() },
                 onSelect = onTestAll,
             )
             LeanbackVodSearchChip(
                 text = if (isFavorite) "已收藏" else "收藏",
                 focusRequester = favoriteFocusRequester,
                 left = testAllFocusRequester,
-                down = firstLineFocusRequester,
                 onLeftNavigate = { requestFocus(testAllFocusRequester) },
-                onDownNavigate = { requestFocus(firstLineFocusRequester) },
+                onDownNavigate = { onFocusFirstLine() },
                 onSelect = onFavoriteToggle,
             )
             Text(
@@ -1691,8 +1713,7 @@ private fun LeanbackVodSearchLineView(
                         line = line,
                         isTesting = testing,
                         isLoading = loadingLineKey == vodLineKey(line.item),
-                        focusRequester = if (index == 0) firstLineFocusRequester
-                        else focusRequesterFor(vodLineKey(line.item)),
+                        focusRequester = focusRequesterFor(vodLineKey(line.item)),
                         // 首条线路按上显式交焦给测速按钮；任意线路按右键也可直达测速按钮
                         up = if (index == 0) testAllFocusRequester else null,
                         onUpNavigate = if (index == 0) {

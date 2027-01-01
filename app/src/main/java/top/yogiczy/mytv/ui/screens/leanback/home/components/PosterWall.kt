@@ -46,8 +46,8 @@ import top.yogiczy.mytv.ui.theme.leanbackFocusedContentColor
 import top.yogiczy.mytv.ui.utils.PosterImageLoader
 import top.yogiczy.mytv.ui.utils.handleLeanbackKeyEvents
 
-/** 海报墙列数（4K 电视一屏 6 列，卡片宽度自适应） */
-const val POSTER_WALL_COLUMNS = 6
+/** 海报墙列数（7 列：兼顾每屏信息量与首页「继续观看」行占用后的单行完整展示高度） */
+const val POSTER_WALL_COLUMNS = 7
 
 /** 分类标签「焦点即切换」的防抖时长（毫秒）：快速横向扫过时只加载最终停留的分类 */
 private const val CATEGORY_FOCUS_SWITCH_DELAY_MS = 300L
@@ -126,16 +126,16 @@ fun LeanbackPosterWall(
             )
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(8.dp))
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             if (items.isNotEmpty()) {
                 TvLazyVerticalGrid(
                     columns = TvGridCells.Fixed(POSTER_WALL_COLUMNS),
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(start = 4.dp, end = 4.dp, bottom = 24.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    contentPadding = PaddingValues(start = 4.dp, end = 4.dp, bottom = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     itemsIndexed(items) { index, item ->
                         // 预取后续一屏的海报（磁盘缓存，不解码不占内存），翻页时海报少白块
