@@ -191,8 +191,40 @@ object VodMerger {
     }
 
     /**
+     * 同清洗片名卡片的稳定次序：
+     * 年份新→旧（空年份置后）→ 线路总数降序 → 剧集完整性（全集 > 更新中 > 其他 > 未知）
+     * → 最大集数降序 → 稳定 key 兜底，保证同片名异年作品各自成卡且顺序不随源到达顺序抖动。
+     */
+    private val sameIdentityOrder = compareBy<VodAggregatedItem> { item ->
+        -(cleanYear(item.year).toIntOrNull() ?: -1)
+    }.thenByDescending { it.lineCount }
+        .thenByDescending { completenessRank(it) }
+        .thenByDescending { it.maxEpisodeCount }
+        .thenBy { it.stableKey }
+
+    /** 剧集完整性档位：全N集/共N集 > 更新至N集/第N集 > 正片/电影/其他 > 未知 */
+    private fun completenessRank(item: VodAggregatedItem): Int {
+        val hint = item.episodeHint.trim()
+        return when {
+            hint.startsWith("全") || hint.startsWith("共") ||
+                    completeEpisodeRegex.containsMatchIn(hint) -> 3
+            hint.startsWith("更新至") || hint.startsWith("第") ||
+                    updatingEpisodeRegex.containsMatchIn(hint) -> 2
+            hint.isNotBlank() || item.contentType.isNotBlank() -> 1
+            else -> 0
+        }
+    }
+
+    /** 仅在同清洗片名内部按 [sameIdentityOrder] 排序，不同片名保持原相对顺序 */
+    private fun sortWithinIdentity(items: List<VodAggregatedItem>): List<VodAggregatedItem> =
+        items.groupBy { cleanName(it.name) }.values.flatMap { group ->
+            if (group.size <= 1) group else group.sortedWith(sameIdentityOrder)
+        }
+
+    /**
      * 按相关度排序：完全同名 > 以关键词开头 > 包含关键词；
-     * 同匹配度下线路多的排前面，同级保持源返回顺序（稳定排序，避免结果顺序抖动）
+     * 同匹配度下同清洗片名卡片按年份新→旧、线路总数降序、剧集完整性稳定排序，
+     * 不同片名保持源返回顺序（稳定排序，避免结果顺序抖动）
      */
     fun sortByRelevance(
         itemList: List<VodAggregatedItem>,
@@ -208,9 +240,8 @@ object VodMerger {
                 else -> 3
             }
         }
-        return itemList.sortedWith(
-            compareBy<VodAggregatedItem> { rank(it) }.thenByDescending { it.lineCount }
-        )
+        val ranked = itemList.sortedWith(compareBy<VodAggregatedItem> { rank(it) })
+        return sortWithinIdentity(ranked)
     }
 
     /** 作品形态：只有明确的电影/多集剧信号才参与冲突判定 */
@@ -639,7 +670,12 @@ object VodMerger {
                 year.isEmpty() && !canBackfill && groupYear.isNotEmpty() -> pendingKey
                 else -> "$identity|$anchor"
             }
-            val keyGroupYear = if (bucketKey == pendingKey) "" else groupYear
+            // 异年桶必须使用自身年份做子线路年份复核，否则会被锚点年份拦截导致整桶线路丢失
+            val keyGroupYear = when {
+                bucketKey == pendingKey -> ""
+                year.isNotEmpty() && year != groupYear -> year
+                else -> groupYear
+            }
 
             val groupList = buckets.getOrPut(bucketKey) { mutableListOf() }
             val group = groupList.firstOrNull { !isFormConflict(it.form, form) }
@@ -653,7 +689,7 @@ object VodMerger {
             }
         }
 
-        return buckets.values.flatten().map { group ->
+        val merged = buckets.values.flatten().map { group ->
             // 展示字段整体取自质量最高的主条目，避免「A 年份 + B 海报 + C 简介」拼装错位
             val main = group.items.maxByOrNull { qualityOf(it, group.groupYear) } ?: group.items.first()
             val maxEpisodeCount = group.items.maxOfOrNull { episodeCountOf(it.remarks) } ?: 0
@@ -689,6 +725,7 @@ object VodMerger {
                 episodeHint = episodeHint,
             )
         }
+        return sortWithinIdentity(merged)
     }
 
     /**

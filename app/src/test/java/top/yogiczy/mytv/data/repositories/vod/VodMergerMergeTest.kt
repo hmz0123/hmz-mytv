@@ -50,12 +50,76 @@ class VodMergerMergeTest {
     }
 
     @Test
-    fun `年份不同禁止合并`() {
+    fun `年份不同禁止合并且两张卡各自保留有效线路`() {
         val merged = VodMerger.merge(
             listOf(item("同名", "2016", api = "a"), item("同名", "2024", api = "b"))
         )
         assertEquals(2, merged.size)
         assertEquals(setOf("2016", "2024"), merged.map { it.year }.toSet())
+        assertTrue(merged.all { it.lineCount == 1 })
+        assertEquals("2024", merged[0].year)
+        assertEquals("2016", merged[1].year)
+    }
+
+    @Test
+    fun `先到2025后到2023流式累积两张卡同时保留且线路完整`() {
+        val accumulated = mutableListOf<VodItem>()
+        val first = listOf(item("狂飙", "2025", api = "a", remarks = "更新至30集"))
+        assertEquals(listOf("a"), VodMerger.acceptedSubLines(accumulated, first).map { it.apiUrl })
+        accumulated.addAll(first)
+
+        val incoming = listOf(item("狂飙", "2023", api = "b", remarks = "全39集"))
+        // 先到的锚点年份是 2025，后到的 2023 条目必须被采纳而不是整批丢弃
+        assertEquals(listOf("b"), VodMerger.acceptedSubLines(accumulated, incoming).map { it.apiUrl })
+        accumulated.addAll(incoming)
+
+        val merged = VodMerger.merge(accumulated, "狂飙")
+        assertEquals(2, merged.size)
+        assertEquals(listOf("2025", "2023"), merged.map { it.year })
+        assertEquals(setOf("狂飙|2025", "狂飙|2023"), merged.map { it.stableKey }.toSet())
+        assertTrue(merged.all { it.lineCount == 1 })
+        assertEquals("更新至30集", merged[0].episodeHint)
+        assertEquals("全39集", merged[1].episodeHint)
+    }
+
+    @Test
+    fun `同片名异年卡片按年份线路数与剧集完整性稳定排序`() {
+        val updating = VodAggregatedItem(
+            name = "狂飙", year = "2023", mergeKey = "狂飙|2023|updating",
+            lines = listOf(item("狂飙", "2023", api = "u1"), item("狂飙", "2023", api = "u2")),
+            contentType = "剧集", maxEpisodeCount = 30, episodeHint = "更新至30集",
+        )
+        val complete = VodAggregatedItem(
+            name = "狂飙", year = "2023", mergeKey = "狂飙|2023|complete",
+            lines = listOf(item("狂飙", "2023", api = "c1"), item("狂飙", "2023", api = "c2")),
+            contentType = "剧集", maxEpisodeCount = 39, episodeHint = "全39集",
+        )
+        val movie = VodAggregatedItem(
+            name = "狂飙", year = "2023", mergeKey = "狂飙|2023|movie",
+            lines = listOf(item("狂飙", "2023", api = "m1"), item("狂飙", "2023", api = "m2")),
+            contentType = "电影", episodeHint = "正片",
+        )
+        val unknown = VodAggregatedItem(
+            name = "狂飙", year = "2023", mergeKey = "狂飙|2023|unknown",
+            lines = listOf(item("狂飙", "2023", api = "x1"), item("狂飙", "2023", api = "x2")),
+        )
+        val newer = VodAggregatedItem(
+            name = "狂飙", year = "2025", mergeKey = "狂飙|2025",
+            lines = listOf(item("狂飙", "2025", api = "n1")),
+            contentType = "剧集", maxEpisodeCount = 30, episodeHint = "更新至30集",
+        )
+        val noYear = VodAggregatedItem(
+            name = "狂飙", year = "", mergeKey = "狂飙||pending",
+            lines = listOf(item("狂飙", api = "y1"), item("狂飙", api = "y2")),
+            contentType = "剧集", maxEpisodeCount = 39, episodeHint = "全39集",
+        )
+
+        val sorted = VodMerger.sortByRelevance(
+            listOf(updating, complete, movie, unknown, newer, noYear), "狂飙"
+        )
+        // 年份新→旧优先（新年份即使线路更少也靠前），空年份置后；
+        // 同年同线路数时按完整性：全集 > 更新中 > 正片/电影 > 未知。
+        assertEquals(listOf(newer, complete, updating, movie, unknown, noYear), sorted)
     }
 
     @Test
@@ -71,6 +135,8 @@ class VodMergerMergeTest {
         assertEquals(3, merged.size)
         assertEquals(setOf("", "2024", "2016"), merged.map { it.year }.toSet())
         assertEquals(1, merged.count { it.stableKey == "同名||pending" })
+        assertEquals(listOf("2024", "2016", ""), merged.map { it.year })
+        assertTrue(merged.all { it.lineCount == 1 })
     }
 
     @Test
