@@ -94,6 +94,28 @@ class VodSearchSchedulingTest {
     }
 
     @Test
+    fun `首轮名额固定预留探索位 未测试站点不会被历史命中站挤掉`() {
+        val orderedList = buildList {
+            repeat(30) { add(httpApi(it).copy(name = "hit$it")) }
+            repeat(30) { add(httpApi(100 + it).copy(name = "new$it")) }
+            repeat(10) { add(spiderApi(it)) }
+        }
+
+        val selected = VodSearchApiRanking.selectForSearch(
+            sortedApiList = orderedList,
+            maxApi = 40,
+            spiderMaxApi = 6,
+            exploreSlots = 8,
+            isExploration = { it.name.startsWith("new") },
+        )
+
+        assertEquals(40, selected.size)
+        assertEquals(34, selected.count { it.type != VodSourceType.TVBOX_SPIDER })
+        assertEquals(8, selected.count { it.name.startsWith("new") })
+        assertEquals(6, selected.count { it.type == VodSourceType.TVBOX_SPIDER })
+    }
+
+    @Test
     fun `慢接口只占用自己那一个 worker，不会挡住后面的接口`() = runBlocking {
         val executed = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
         val apiList = (1..12).map { httpApi(it) }

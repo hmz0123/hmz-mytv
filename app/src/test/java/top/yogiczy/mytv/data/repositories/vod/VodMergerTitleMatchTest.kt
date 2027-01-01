@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import top.yogiczy.mytv.data.entities.VodItem
 
 /**
  * 聚合搜索的片名匹配 / 归并键测试
@@ -124,5 +125,30 @@ class VodMergerTitleMatchTest {
             // 包含词模式仍保留原有模糊召回
             assertTrue("包含词模式应召回：$name", VodMerger.isTitleMatch(name, "狂飙"))
         }
+    }
+
+    @Test
+    fun `严格同名条目豁免启发式过滤并优先处理`() {
+        // 严格同名命中时不再套用解说/预告/花絮等启发式过滤
+        assertFalse(VodMerger.shouldApplyHeuristicFilters("狂飙", "狂飙"))
+        assertFalse(VodMerger.shouldApplyHeuristicFilters("《狂飙》(2023)", "狂飙"))
+        // 非严格同名仍按既有启发式过滤
+        assertTrue(VodMerger.shouldApplyHeuristicFilters("狂飙支队", "狂飙"))
+        assertTrue(VodMerger.shouldApplyHeuristicFilters("狂飙", null))
+
+        val strict = VodItem(name = "狂飙", year = "2023", apiUrl = "a", apiName = "a", vodId = "1")
+        val fuzzy = VodItem(name = "狂飙支队", year = "2024", apiUrl = "b", apiName = "b", vodId = "2")
+        val prioritized = VodMerger.prioritizeStrictItems(listOf(fuzzy, strict), "狂飙")
+        assertEquals(listOf("狂飙", "狂飙支队"), prioritized.map { it.name })
+        // 年份与形态安全闸门仍不豁免：严格保护只绕过启发式过滤
+        assertFalse(
+            VodMerger.isCompatibleSubLine(
+                entry = strict.copy(year = "2024"),
+                groupTitle = "狂飙",
+                groupYear = "2023",
+                groupForm = VodMerger.VodForm.UNKNOWN,
+                strictKeyword = "狂飙",
+            )
+        )
     }
 }

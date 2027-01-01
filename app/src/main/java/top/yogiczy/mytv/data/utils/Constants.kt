@@ -190,6 +190,12 @@ object Constants {
     /** 点播搜索按需补搜参与站点上限（按首轮优先级取前 N 个满页 HTTP JSON/XML 站点） */
     const val VOD_SEARCH_PAGING_MAX_SOURCES = 8
 
+    /** 首轮搜索固定预留给「未测试但延迟/健康分较好」HTTP 站点的探索位数量 */
+    const val VOD_SEARCH_EXPLORE_SLOTS = 8
+
+    /** 尾部覆盖波最多补搜的 HTTP 站点数量（从被首轮名额截断的站点中按优先级取前 N 个） */
+    const val VOD_SEARCH_TAIL_MAX_SOURCES = 25
+
     /** 无 pagecount 时单站本页原始条目数达到该值即视为「满页」，可继续翻页 */
     const val VOD_SEARCH_FULL_PAGE_MIN_ITEMS = 10
 

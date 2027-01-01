@@ -158,6 +158,25 @@ object VodMerger {
     }
 
     /**
+     * 严格同名保护：命中严格同名时豁免解说/预告/花絮等易误杀启发式过滤
+     * 年份锚点与电影/剧集形态安全闸门不受影响，仍由 [isCompatibleSubLine] 严格校验
+     */
+    fun shouldApplyHeuristicFilters(name: String, keyword: String?): Boolean {
+        val strictKeyword = keyword?.trim().orEmpty()
+        if (strictKeyword.isEmpty()) return true
+        return !isStrictTitleMatch(name, strictKeyword)
+    }
+
+    /**
+     * 单站内部严格同名优先（稳定排序）：严格同名条目排到最前，其余保持源站返回顺序
+     */
+    fun prioritizeStrictItems(items: List<VodItem>, keyword: String?): List<VodItem> {
+        val strictKeyword = keyword?.trim().orEmpty()
+        if (strictKeyword.isEmpty()) return items
+        return items.sortedBy { if (isStrictTitleMatch(it.name, strictKeyword)) 0 else 1 }
+    }
+
+    /**
      * 严格同名匹配（纯函数，可单测）
      *
      * 清洗书名号 / 括号年份 / 画质语言后缀后与关键词完全一致才算匹配：
@@ -500,13 +519,16 @@ object VodMerger {
         groupTitle: String,
         groupYear: String,
         groupForm: VodForm,
+        strictKeyword: String? = null,
     ): Boolean {
         val title = cleanName(groupTitle)
         if (title.isBlank() || cleanName(entry.name) != title) return false
         if (identitySignalRegex.containsMatchIn(entry.name) &&
             !identitySignalRegex.containsMatchIn(groupTitle)
         ) return false
-        if (isExplanationEntry(entry.name) || nonFeatureSignalRegex.containsMatchIn(entry.name)) return false
+        if (shouldApplyHeuristicFilters(entry.name, strictKeyword) &&
+            (isExplanationEntry(entry.name) || nonFeatureSignalRegex.containsMatchIn(entry.name))
+        ) return false
 
         val year = cleanYear(entry.year)
         val anchor = cleanYear(groupYear)
@@ -522,9 +544,13 @@ object VodMerger {
     }
 
     /** 入列前二次拦截：只保留能被 [merge] 采纳为有效子线路的新条目 */
-    fun acceptedSubLines(accumulated: List<VodItem>, incoming: List<VodItem>): List<VodItem> {
+    fun acceptedSubLines(
+        accumulated: List<VodItem>,
+        incoming: List<VodItem>,
+        strictKeyword: String? = null,
+    ): List<VodItem> {
         if (incoming.isEmpty()) return emptyList()
-        val validKeys = merge(accumulated + incoming)
+        val validKeys = merge(accumulated + incoming, strictKeyword)
             .flatMap { group -> group.lines.map(::lineKeyOf) }
             .toSet()
         return incoming.filter { lineKeyOf(it) in validKeys }
@@ -561,7 +587,7 @@ object VodMerger {
      * 否则独立成 `身份||pending` 卡片；年份与锚点不同或形态冲突时另起一组。
      * 这样既能让「空年份先到、明确年份后到」原地补上年份，又不会让无关短片/剧集混入同一张海报。
      */
-    fun merge(itemList: List<VodItem>): List<VodAggregatedItem> {
+    fun merge(itemList: List<VodItem>, strictKeyword: String? = null): List<VodAggregatedItem> {
         // 身份 → 首条出现的年份（决定该身份主组的稳定 key，后续快照不会变）
         // 首条为空年份时，再用第一条明确年份做分组依据，保证不同年份仍被隔离
         val anchorMap = LinkedHashMap<String, String>()
@@ -644,7 +670,7 @@ object VodMerger {
             }
             // 双重拦截之一：组装最终线路前逐条复核标题/年份/形态，再去重
             val lines = group.items
-                .filter { isCompatibleSubLine(it, main.name, group.groupYear, groupForm) }
+                .filter { isCompatibleSubLine(it, main.name, group.groupYear, groupForm, strictKeyword) }
                 .distinctBy { lineKeyOf(it) }
             // 只把最终展示线路的形态提示外显，避免被拦截的干扰线路污染副标题
             val acceptedMaxEpisodeCount = lines.maxOfOrNull { episodeCountOf(it.remarks) } ?: 0

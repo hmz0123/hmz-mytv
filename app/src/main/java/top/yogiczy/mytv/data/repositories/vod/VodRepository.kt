@@ -295,7 +295,8 @@ class VodRepository {
         api: VodApi,
         keyword: String,
         page: Int = 1,
-    ): List<VodItem> = searchVodApiPage(api, keyword, page).items
+        spiderQuick: Boolean = true,
+    ): List<VodItem> = searchVodApiPage(api, keyword, page, spiderQuick = spiderQuick).items
 
     /**
      * 拉取单个接口某一页的搜索结果并附带分页元数据
@@ -305,12 +306,14 @@ class VodRepository {
         api: VodApi,
         keyword: String,
         page: Int,
+        forceDetailQuery: Boolean = false,
+        spiderQuick: Boolean = true,
     ): VodSearchApiPage = withContext(Dispatchers.Default) {
         try {
             // TVBox type=3 第三方 spider（实验性）：不请求 HTTP 接口，走反射桥接层，
             // 该层已做全链路兜底，失败只会返回空列表并标记站点不可用
             if (api.type == VodSourceType.TVBOX_SPIDER) {
-                val items = normalizeTitleYear(SpiderVodRepository.search(api, keyword, page))
+                val items = normalizeTitleYear(SpiderVodRepository.search(api, keyword, page, quick = spiderQuick))
                 return@withContext VodSearchApiPage(items, pageCount = null, rawItemCount = items.size)
             }
 
@@ -324,8 +327,10 @@ class VodRepository {
 
             // 部分苹果CMS站点的 ac=videolist 搜不到内容或不带播放地址，回退 ac=detail 再试一次；
             // 兜底请求失败时保留主请求的结果，不影响本次搜索
+            var fallbackUsed = false
             if (itemList.isEmpty() || itemList.all { it.playUrl.isBlank() }) {
                 parser.buildFallbackListUrl(api, keyword, page)?.let { fallbackUrl ->
+                    fallbackUsed = true
                     val fallbackData = runCatching { fetch(fallbackUrl) }.getOrNull()
                     if (fallbackData != null) {
                         val fallbackItems = runCatching { parser.parseVodList(api, fallbackData) }.getOrNull()
@@ -333,6 +338,22 @@ class VodRepository {
                             itemList = fallbackItems
                             rawItemCount = fallbackItems.size
                             pageCount = parser.parseVodPageCount(fallbackData) ?: pageCount
+                        }
+                    }
+                }
+            }
+
+            // 补搜阶段对主力站点追加一次 ac=detail：部分老站 videolist 只返回新片，
+            // detail 搜索才能捞到更早年份；两边结果按线路 key 去重合并，共享本次预算
+            if (forceDetailQuery && !fallbackUsed) {
+                parser.buildFallbackListUrl(api, keyword, page)?.let { detailUrl ->
+                    val detailData = runCatching { fetch(detailUrl) }.getOrNull()
+                    if (detailData != null) {
+                        val detailItems = runCatching { parser.parseVodList(api, detailData) }.getOrNull()
+                        if (detailItems != null && detailItems.isNotEmpty()) {
+                            itemList = (itemList + detailItems).distinctBy { VodMerger.lineKeyOf(it) }
+                            rawItemCount = maxOf(rawItemCount, detailItems.size)
+                            pageCount = parser.parseVodPageCount(detailData) ?: pageCount
                         }
                     }
                 }
@@ -365,10 +386,11 @@ class VodRepository {
         keyword: String,
         page: Int,
         budgetMs: Long,
+        spiderQuick: Boolean = true,
     ): List<VodItem> {
         if (budgetMs <= 0) return emptyList()
 
-        val deferred = spiderSearchScope.async { searchVodList(api, keyword, page) }
+        val deferred = spiderSearchScope.async { searchVodList(api, keyword, page, spiderQuick) }
         return try {
             val result = withTimeoutOrNull(budgetMs) { deferred.await() }
             if (result == null) deferred.cancel()
@@ -479,10 +501,29 @@ class VodRepository {
             send(emptyList())
             return@withContext
         }
+        val sortedApiList = VodSearchApiRanking.sortByPriority(apiList, SP.vodSourceUrl)
+        val explorationKeys = VodSearchApiRanking.explorationCandidateKeys(sortedApiList, SP.vodSourceUrl)
         val orderedApiList = VodSearchApiRanking.selectForSearch(
-            sortedApiList = VodSearchApiRanking.sortByPriority(apiList, SP.vodSourceUrl),
+            sortedApiList = sortedApiList,
             maxApi = Constants.VOD_SEARCH_MAX_API,
             spiderMaxApi = Constants.VOD_SEARCH_SPIDER_MAX_API,
+            exploreSlots = Constants.VOD_SEARCH_EXPLORE_SLOTS,
+            isExploration = { api -> VodSearchApiRanking.keyOf(api) in explorationKeys },
+        )
+        val selectedApiKeys = orderedApiList.map { VodSearchApiRanking.keyOf(it) }.toSet()
+        // 被首轮名额截断的 HTTP JSON/XML 站点：严格命中不足时进入尾部覆盖波
+        val tailHttpApiList = sortedApiList.filter { api ->
+            api.type != VodSourceType.TVBOX_SPIDER &&
+                    api.type != VodSourceType.M3U &&
+                    VodSearchApiRanking.keyOf(api) !in selectedApiKeys
+        }
+        val exploreSelectedCount = orderedApiList.count { api ->
+            api.type != VodSourceType.TVBOX_SPIDER &&
+                    VodSearchApiRanking.keyOf(api) in explorationKeys
+        }
+        log.i(
+            "聚合搜索诊断：总接口 ${sortedApiList.size}，首轮入选 ${orderedApiList.size}（探索位 $exploreSelectedCount），" +
+                    "尾部待覆盖 ${tailHttpApiList.size}"
         )
         val httpApiList = orderedApiList.filter { it.type != VodSourceType.TVBOX_SPIDER }
         val spiderApiList = orderedApiList.filter { it.type == VodSourceType.TVBOX_SPIDER }
@@ -502,15 +543,28 @@ class VodRepository {
         /**
          * 拉取单个接口某一页（失败/超时按空页处理；上层取消原样抛出）
          */
-        suspend fun fetchPage(api: VodApi, pageNum: Int, budgetMs: Long): VodSearchApiPage {
+        suspend fun fetchPage(
+            api: VodApi,
+            pageNum: Int,
+            budgetMs: Long,
+            forceDetailQuery: Boolean = false,
+            spiderQuick: Boolean = true,
+        ): VodSearchApiPage {
             return try {
                 if (api.type == VodSourceType.TVBOX_SPIDER) {
                     // spider 走隔离作用域：第三方阻塞调用不响应取消，只等预算，不拖住整条搜索
-                    val items = searchSpiderIsolated(api, searchKeyword, pageNum, budgetMs)
+                    val items = searchSpiderIsolated(api, searchKeyword, pageNum, budgetMs, spiderQuick)
                     VodSearchApiPage(items, pageCount = null, rawItemCount = items.size)
                 } else {
-                    withTimeoutOrNull(budgetMs) { searchVodApiPage(api, searchKeyword, pageNum) }
-                        ?: VodSearchApiPage(emptyList(), pageCount = null, rawItemCount = 0)
+                    withTimeoutOrNull(budgetMs) {
+                        searchVodApiPage(
+                            api = api,
+                            keyword = searchKeyword,
+                            page = pageNum,
+                            forceDetailQuery = forceDetailQuery,
+                            spiderQuick = spiderQuick,
+                        )
+                    } ?: VodSearchApiPage(emptyList(), pageCount = null, rawItemCount = 0)
                 }
             } catch (ex: CancellationException) {
                 throw ex
@@ -529,9 +583,11 @@ class VodRepository {
             budgetMs: Long,
             pageNum: Int,
             isFirstRound: Boolean,
+            forceDetailQuery: Boolean = false,
+            spiderQuick: Boolean = true,
         ) {
             val key = VodSearchApiRanking.keyOf(api)
-            val pageData = fetchPage(api, pageNum, budgetMs)
+            val pageData = fetchPage(api, pageNum, budgetMs, forceDetailQuery, spiderQuick)
             if (!isFirstRound) {
                 val previous = lastPageByApi[key]
                 if (pageData.items.isEmpty() ||
@@ -543,28 +599,52 @@ class VodRepository {
             }
             lastPageByApi[key] = pageData
 
-            val itemList = pageData.items
-            // 关键词不含解说意图时，精准剔除「影视解说/速看」短视频条目，避免污染正片卡片
-            val filteredList = if (VodMerger.hasExplanationIntent(searchKeyword)) {
-                itemList
+            // 严格同名免死金牌 + 单站内部优先：严格条目先过滤、先归并、先发流；
+            // 启发式过滤（解说/预告/花絮）对严格条目豁免，年份/形态安全闸门仍由 merge 严格校验
+            val strictKeyword = paging?.strictKeyword?.trim()?.takeIf { it.isNotEmpty() }
+            val prioritized = VodMerger.prioritizeStrictItems(pageData.items, strictKeyword)
+            val strictItems = if (strictKeyword == null) {
+                emptyList()
             } else {
-                itemList.filterNot { VodMerger.isExplanationEntry(it.name) }
+                prioritized.filter { VodMerger.isStrictTitleMatch(it.name, strictKeyword) }
             }
-            if (filteredList.isEmpty()) return
+            val restItems = if (strictKeyword == null) {
+                prioritized
+            } else {
+                prioritized.filterNot { VodMerger.isStrictTitleMatch(it.name, strictKeyword) }
+            }
+            val batches = listOf(strictItems, restItems).filter { it.isNotEmpty() }
+            if (batches.isEmpty()) return
 
             // 归并与发送都在锁内完成，保证快照顺序与累积列表一致
             mergeMutex.withLock {
-                // 双重拦截之二：入列前逐条复核标题/年份/形态，脏线路不进累积列表、
-                // 不污染命中统计与拼音词库回流
-                val acceptedList = VodMerger.acceptedSubLines(mergedItemList, filteredList)
-                if (acceptedList.isNotEmpty()) {
+                var anyAccepted = false
+                batches.forEach { batch ->
+                    // 关键词不含解说意图时剔除解说/速看；严格同名条目豁免该启发式过滤
+                    val filteredList = if (VodMerger.hasExplanationIntent(searchKeyword)) {
+                        batch
+                    } else {
+                        batch.filterNot { item ->
+                            VodMerger.shouldApplyHeuristicFilters(item.name, strictKeyword) &&
+                                    VodMerger.isExplanationEntry(item.name)
+                        }
+                    }
+                    if (filteredList.isEmpty()) return@forEach
+
+                    // 双重拦截之二：入列前逐条复核标题/年份/形态，脏线路不进累积列表、
+                    // 不污染命中统计与拼音词库回流
+                    val acceptedList = VodMerger.acceptedSubLines(
+                        accumulated = mergedItemList,
+                        incoming = filteredList,
+                        strictKeyword = strictKeyword,
+                    )
+                    if (acceptedList.isEmpty()) return@forEach
+                    anyAccepted = true
                     hitMap[key] = true
-                } else if (isFirstRound) {
-                    hitMap[key] = false
+                    mergedItemList.addAll(acceptedList)
+                    send(VodMerger.merge(mergedItemList, strictKeyword))
                 }
-                if (acceptedList.isEmpty()) return@withLock
-                mergedItemList.addAll(acceptedList)
-                send(VodMerger.merge(mergedItemList))
+                if (!anyAccepted && isFirstRound) hitMap[key] = false
             }
         }
 
@@ -590,12 +670,20 @@ class VodRepository {
             log.e("聚合搜索失败", ex)
         }
 
-        // 4.5 按需智能翻页补搜：仅严格同名/目标年份命中不足时触发，独立预算，不拖慢日常搜索
+        // 4.5 按需补搜：仅严格同名/目标年份命中不足时触发，独立预算，不拖慢日常搜索
+        val strictKeyword = paging?.strictKeyword?.trim()?.takeIf { it.isNotEmpty() }
         if (paging != null &&
-            paging.strictKeyword?.trim().orEmpty().isNotBlank() &&
+            strictKeyword != null &&
             page < paging.maxPage &&
-            needsSupplementalSearch(VodMerger.merge(mergedItemList), paging)
+            needsSupplementalSearch(VodMerger.merge(mergedItemList, strictKeyword), paging)
         ) {
+            fun strictCardCount(): Int = VodMerger.merge(mergedItemList, strictKeyword)
+                .count { VodMerger.isStrictTitleMatch(it.name, strictKeyword) }
+
+            // 主力满页站点补搜时追加 ac=detail；尾部波只对有富数据的高分/低延迟站追加
+            fun isDetailSupplementCandidate(api: VodApi): Boolean =
+                api.healthScore >= 80f || api.latencyMs in 1..3000
+
             val eligibleApis = orderedApiList
                 .filter { api ->
                     api.type != VodSourceType.TVBOX_SPIDER && api.type != VodSourceType.M3U
@@ -606,18 +694,76 @@ class VodRepository {
                     canFetchNextSearchPage(page, meta.pageCount, meta.rawItemCount)
                 }
                 .take(Constants.VOD_SEARCH_PAGING_MAX_SOURCES)
+            val tailApis = tailHttpApiList.take(Constants.VOD_SEARCH_TAIL_MAX_SOURCES)
+            val hasSpiderSupplement = spiderApiList.isNotEmpty()
+            var notifiedSupplementStart = false
+            try {
+                // 尾部覆盖波：补搜被首轮名额截断的 HTTP 站点第 1 页
+                if (tailApis.isNotEmpty() && needsSupplementalSearch(VodMerger.merge(mergedItemList, strictKeyword), paging)) {
+                    if (!notifiedSupplementStart) {
+                        notifiedSupplementStart = true
+                        runCatching { onSupplementalSearchState?.invoke(true) }
+                    }
+                    val tailDeadline = System.currentTimeMillis() + Constants.VOD_SEARCH_EXTRA_BUDGET
+                    log.i("尾部覆盖波：${tailApis.size} 个站点（strict 卡 ${strictCardCount()}）")
+                    runCatching {
+                        runVodSearchPool(
+                            apiList = tailApis,
+                            concurrency = Constants.VOD_SEARCH_CONCURRENCY,
+                            deadline = tailDeadline,
+                            searchOne = { api, budgetMs ->
+                                searchOne(
+                                    api = api,
+                                    budgetMs = budgetMs,
+                                    pageNum = page,
+                                    isFirstRound = true,
+                                    forceDetailQuery = isDetailSupplementCandidate(api),
+                                )
+                            },
+                        )
+                    }.onFailure { ex ->
+                        if (ex is CancellationException) throw ex
+                        log.e("尾部覆盖波失败", ex)
+                    }
+                }
 
-            if (eligibleApis.isNotEmpty()) {
-                var notifiedSupplementStart = false
-                val supplementDeadline = System.currentTimeMillis() + Constants.VOD_SEARCH_EXTRA_BUDGET
-                try {
+                // Spider 命中不足时追加一次 quick=false（仅实验开关开启才会有 spiderApiList）
+                if (hasSpiderSupplement && needsSupplementalSearch(VodMerger.merge(mergedItemList, strictKeyword), paging)) {
+                    if (!notifiedSupplementStart) {
+                        notifiedSupplementStart = true
+                        runCatching { onSupplementalSearchState?.invoke(true) }
+                    }
+                    val spiderDeadline = System.currentTimeMillis() + Constants.VOD_SEARCH_EXTRA_BUDGET
+                    log.i("Spider quick=false 补搜：${spiderApiList.size} 个站点")
+                    for (api in spiderApiList) {
+                        val remain = spiderDeadline - System.currentTimeMillis()
+                        if (remain <= 0) break
+                        searchOne(
+                            api = api,
+                            budgetMs = minOf(Constants.VOD_SEARCH_TIMEOUT, remain),
+                            pageNum = page,
+                            isFirstRound = true,
+                            spiderQuick = false,
+                        )
+                    }
+                }
+
+                // 已入选站点的 pg=2/pg=3 翻页补搜：主力满页站点同时追加 ac=detail
+                if (eligibleApis.isNotEmpty() &&
+                    needsSupplementalSearch(VodMerger.merge(mergedItemList, strictKeyword), paging)
+                ) {
+                    if (!notifiedSupplementStart) {
+                        notifiedSupplementStart = true
+                        runCatching { onSupplementalSearchState?.invoke(true) }
+                    }
+                    val supplementDeadline = System.currentTimeMillis() + Constants.VOD_SEARCH_EXTRA_BUDGET
                     var currentPage = page + 1
                     var activeApis = eligibleApis
                     while (
                         currentPage <= paging.maxPage &&
                         activeApis.isNotEmpty() &&
                         System.currentTimeMillis() < supplementDeadline &&
-                        needsSupplementalSearch(VodMerger.merge(mergedItemList), paging)
+                        needsSupplementalSearch(VodMerger.merge(mergedItemList, strictKeyword), paging)
                     ) {
                         val roundApis = activeApis.filter { api ->
                             val key = VodSearchApiRanking.keyOf(api)
@@ -626,18 +772,20 @@ class VodRepository {
                             canFetchNextSearchPage(currentPage - 1, meta.pageCount, meta.rawItemCount)
                         }
                         if (roundApis.isEmpty()) break
-                        if (!notifiedSupplementStart) {
-                            notifiedSupplementStart = true
-                            runCatching { onSupplementalSearchState?.invoke(true) }
-                        }
-                        log.i("按需补搜第 $currentPage 页：${roundApis.size} 个站点")
+                        log.i("按需补搜第 $currentPage 页：${roundApis.size} 个站点（strict 卡 ${strictCardCount()}）")
                         runCatching {
                             runVodSearchPool(
                                 apiList = roundApis,
                                 concurrency = Constants.VOD_SEARCH_CONCURRENCY,
                                 deadline = supplementDeadline,
                                 searchOne = { api, budgetMs ->
-                                    searchOne(api, budgetMs, currentPage, isFirstRound = false)
+                                    searchOne(
+                                        api = api,
+                                        budgetMs = budgetMs,
+                                        pageNum = currentPage,
+                                        isFirstRound = false,
+                                        forceDetailQuery = true,
+                                    )
                                 },
                             )
                         }.onFailure { ex ->
@@ -647,11 +795,12 @@ class VodRepository {
                         activeApis = roundApis
                         currentPage++
                     }
-                } finally {
-                    if (notifiedSupplementStart) {
-                        runCatching { onSupplementalSearchState?.invoke(false) }
-                    }
                 }
+            } finally {
+                if (notifiedSupplementStart) {
+                    runCatching { onSupplementalSearchState?.invoke(false) }
+                }
+                log.i("聚合搜索诊断：补搜结束，strict 卡 ${strictCardCount()}，总条目 ${mergedItemList.size}")
             }
         }
 
@@ -1136,6 +1285,37 @@ internal object VodSearchApiRanking {
     }
 
     /**
+     * 是否从未被搜索过（无命中/无未命中记录）
+     * 用于首轮探索位：避免新站因没有历史命中记录永远排在 40 名之外
+     */
+    fun isUntested(api: VodApi): Boolean {
+        val stat = load()[keyOf(api)] ?: return true
+        return stat.hit + stat.miss <= 0
+    }
+
+    /**
+     * 批量计算探索位 key（只解析一次命中统计，避免逐接口重复读 SP）
+     */
+    fun explorationCandidateKeys(apiList: List<VodApi>, currentSourceUrl: String): Set<String> {
+        val stats = load()
+        val currentUrl = currentSourceUrl.trim()
+        return apiList.filter { api ->
+            val isCurrent = currentUrl.isNotBlank() && api.sourceUrl.trim() == currentUrl
+            val stat = stats[keyOf(api)]
+            !isCurrent && (stat == null || stat.hit + stat.miss <= 0)
+        }.map(::keyOf).toSet()
+    }
+
+    /**
+     * 是否可作为首轮探索位：未测试且不是当前选中的源
+     */
+    fun isExplorationCandidate(api: VodApi, currentSourceUrl: String): Boolean {
+        val currentUrl = currentSourceUrl.trim()
+        if (currentUrl.isNotBlank() && api.sourceUrl.trim() == currentUrl) return false
+        return isUntested(api)
+    }
+
+    /**
      * 按「HTTP 接口优先、spider 站点限量」分配搜索名额
      *
      * 为什么需要它：TVBox 全量配置里 spider 站点（type=3）数量常是 JSON 接口的 2~3 倍，
@@ -1146,11 +1326,16 @@ internal object VodSearchApiRanking {
      * spider 是实验性渠道（依赖第三方 jar、失败率高、单次调用可能吃满数秒），
      * 因此只保留 [spiderMaxApi] 个尾巴名额，其余名额全部留给 HTTP 接口；
      * 接口总数本来就少于名额时不裁剪，保持配置里的原始顺序与完整覆盖。
+     *
+     * @param exploreSlots 强制预留给未测试 HTTP 站点的探索位数量，避免历史命中站占满全部名额
+     * @param isExploration 判定接口是否属于探索位（由调用方注入，便于单测）
      */
     fun selectForSearch(
         sortedApiList: List<VodApi>,
         maxApi: Int,
         spiderMaxApi: Int,
+        exploreSlots: Int = 0,
+        isExploration: (VodApi) -> Boolean = { false },
     ): List<VodApi> {
         if (maxApi <= 0) return emptyList()
         if (sortedApiList.size <= maxApi) return sortedApiList
@@ -1161,7 +1346,19 @@ internal object VodSearchApiRanking {
         val httpApiList = sortedApiList.filter { it.type != VodSourceType.TVBOX_SPIDER }
         val spiderApiList = sortedApiList.filter { it.type == VodSourceType.TVBOX_SPIDER }
 
-        val httpSelected = httpApiList.take(httpQuota)
+        // 先锁定探索位，再从剩余接口按既有优先级补满 HTTP 名额
+        val exploreSelected = httpApiList.filter(isExploration).take(exploreSlots.coerceIn(0, httpQuota))
+        val exploreKeys = exploreSelected.map(::keyOf).toSet()
+        val httpSelected = mutableListOf<VodApi>()
+        httpSelected += httpApiList.filterNot { keyOf(it) in exploreKeys }
+            .take(httpQuota - exploreSelected.size)
+        httpSelected += exploreSelected
+        if (httpSelected.size < httpQuota) {
+            val selectedKeys = httpSelected.map(::keyOf).toSet()
+            httpSelected += httpApiList.filterNot { keyOf(it) in selectedKeys }
+                .take(httpQuota - httpSelected.size)
+        }
+
         // HTTP 接口不足时把空出来的名额补给 spider，避免名额浪费
         val spiderCapacity = spiderQuota + (httpQuota - httpSelected.size)
         val spiderSelected = spiderApiList.take(spiderCapacity.coerceAtMost(maxApi - httpSelected.size))

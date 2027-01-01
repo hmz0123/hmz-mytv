@@ -105,13 +105,18 @@ object SpiderVodRepository {
      * 聚合搜索用入口：searchContent → VodItem 列表
      * 单个站点失败时返回空列表，不影响其它点播源
      */
-    suspend fun search(api: VodApi, keyword: String, page: Int = 1): List<VodItem> =
+    suspend fun search(
+        api: VodApi,
+        keyword: String,
+        page: Int = 1,
+        quick: Boolean = true,
+    ): List<VodItem> =
         withContext(Dispatchers.Default) {
             if (!SP.vodSpiderExperimentalEnable) return@withContext emptyList()
 
             val runtime = obtainRuntime(api) ?: return@withContext emptyList()
             val raw = runSpider(api, "searchContent") {
-                runtime.searchContent(keyword, quick = true, page = page)
+                runtime.searchContent(keyword, quick = quick, page = page)
             } ?: return@withContext emptyList()
 
             val itemList = parseVodList(raw, api, runtime.siteName).toMutableList()
