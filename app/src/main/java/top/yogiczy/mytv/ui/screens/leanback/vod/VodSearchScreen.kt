@@ -78,6 +78,8 @@ import top.yogiczy.mytv.data.entities.VodItem
 import top.yogiczy.mytv.data.entities.VodPlaybackRequest
 import top.yogiczy.mytv.data.entities.VodPlayLine
 import top.yogiczy.mytv.data.entities.VodPosterItem
+import top.yogiczy.mytv.data.repositories.vod.VodGenre
+import top.yogiczy.mytv.data.repositories.vod.VodGenreClassifier
 import top.yogiczy.mytv.data.repositories.vod.VodLineSpeed
 import top.yogiczy.mytv.data.repositories.vod.VodLineStatus
 import top.yogiczy.mytv.data.repositories.vod.VodLocalRecordRepository
@@ -215,8 +217,15 @@ fun LeanbackVodSearchScreen(
     var resultList by remember { mutableStateOf<List<VodAggregatedItem>>(emptyList()) }
     // 最近一次未过滤的全量聚合结果：切换匹配模式时本地零延迟重算，不发额外网络请求
     var allAggregated by remember { mutableStateOf<List<VodAggregatedItem>>(emptyList()) }
+    // 匹配模式过滤后的完整结果（未应用类型过滤）：类型胶囊的数量统计与本地切换都基于它
+    var matchFilteredList by remember { mutableStateOf<List<VodAggregatedItem>>(emptyList()) }
+    // 当前选中的类型过滤：默认「全部」，新搜索/清空/切换匹配模式时重置
+    var genreFilter by remember { mutableStateOf(VodGenre.ALL) }
     // 每次新进入搜索页默认仅同名严格匹配；用户可手动切换包含词
     var matchMode by remember { mutableStateOf(VodSearchMatchMode.STRICT) }
+    // 类型过滤胶囊与可见性：只显示有结果的类型；单一类型时整排隐藏
+    val genreTabs = VodGenreClassifier.tabs(matchFilteredList)
+    val showGenreBar = VodGenreClassifier.hasFilterChoices(matchFilteredList)
     var selectedItem by remember { mutableStateOf<VodAggregatedItem?>(null) }
     // 收藏版本号：任意页面切换收藏后实时重算当前线路视图按钮文案
     val favoriteVersion by VodLocalRecordRepository.favoriteVersion.collectAsState()
@@ -271,6 +280,8 @@ fun LeanbackVodSearchScreen(
     val restorePosterFocusRequester = remember { FocusRequester() }
     val lineViewBackFocusRequester = remember { FocusRequester() }
     val lineViewTestAllFocusRequester = remember { FocusRequester() }
+    // 类型过滤胶囊焦点锚点（按类型缓存，返回/交焦时精确定位到当前选中胶囊）
+    val genreFocusRequesters = remember { mutableMapOf<VodGenre, FocusRequester>() }
     // 海报网格状态提到视图切换之外：海报墙 ↔ 线路视图来回切换时滚动位置不丢
     val gridState = rememberTvLazyGridState()
     // 线路列表状态：播放返回还原后按 key 滚动到目标行再回焦
@@ -315,6 +326,10 @@ fun LeanbackVodSearchScreen(
         }
     }
 
+    /** 每个类型胶囊独立 FocusRequester：按类型缓存，返回/交焦时精确定位 */
+    fun genreFocusRequesterOf(genre: VodGenre): FocusRequester =
+        genreFocusRequesters.getOrPut(genre) { FocusRequester() }
+
     // 本机片名（收藏 + 观看历史）与调用方传入的海报墙片名合并为联想候选池
     val suggestionTitles = remember(extraTitles, localRecordTitles) {
         (extraTitles + localRecordTitles).map { it.trim() }.filter { it.isNotBlank() }.distinct()
@@ -329,6 +344,14 @@ fun LeanbackVodSearchScreen(
     /** 从全宽线路视图退回海报墙：视图先切回，再把焦点精确还给刚点开的那张海报 */
     fun backToPosters() {
         val key = lineViewKey ?: return
+        // 线路视图期间若类型筛选把原卡片隐藏了，先回「全部」保证能按 stableKey 还原焦点
+        val origin = selectedItem
+        if (genreFilter != VodGenre.ALL && origin != null &&
+            VodGenreClassifier.classify(origin) != genreFilter
+        ) {
+            genreFilter = VodGenre.ALL
+            resultList = matchFilteredList
+        }
         lineViewKey = null
         restorePosterKey = key
     }
@@ -404,6 +427,25 @@ fun LeanbackVodSearchScreen(
         if (kw.isBlank() || kw.any { it.code > 127 }.not()) return 0
         return allAggregated.count { VodMerger.isTitleMatch(it.name, kw) }
     }
+
+    /** 顶部控制栏按 ↓：优先落到类型过滤胶囊行，其次首张结果 / 空态按钮 / 联想词 / 搜索按钮 */
+    fun focusBelowTopBar(): FocusRequester = when {
+        // 线路视图下海报墙与类型胶囊行都不渲染，直接进入线路列表 / 返回按钮
+        lineViewKey != null && lineList.isNotEmpty() -> firstLineFocusRequester
+        lineViewKey != null -> lineViewBackFocusRequester
+        searchStarted && showGenreBar -> genreFocusRequesterOf(genreFilter)
+        searchStarted && resultList.isNotEmpty() -> firstResultFocusRequester
+        searchStarted && !searching && resultList.isEmpty() && containsCandidateCount() > 0 ->
+            emptySwitchFocusRequester
+        searchStarted && suggestionList.isNotEmpty() -> firstChipFocusRequester
+        !searchStarted && (historyList.isNotEmpty() || suggestionList.isNotEmpty()) ->
+            firstChipFocusRequester
+        else -> searchButtonFocusRequester
+    }
+
+    /** 类型胶囊按 ↑：回顶部匹配模式开关（线路视图/隐藏时回搜索按钮） */
+    fun focusTopBarFromGenre(): FocusRequester =
+        if (lineViewKey == null && searchStarted) matchModeFocusRequester else searchButtonFocusRequester
 
     /** 输入法收起后的焦点落点：内容区无任何可用项时兜底回顶部「搜索」按钮 */
     fun focusRestoreTarget(): FocusRequester = when {
@@ -602,6 +644,9 @@ fun LeanbackVodSearchScreen(
             return
         }
         val recomputed = buildFilteredList(allAggregated, kw, newMode)
+        matchFilteredList = recomputed
+        // 切换匹配模式后类型筛选重置为「全部」，避免沿用旧类型导致结果空缺
+        genreFilter = VodGenre.ALL
         resultList = recomputed
 
         val selectedKey = selectedItem?.stableKey
@@ -625,6 +670,18 @@ fun LeanbackVodSearchScreen(
             "已切换为「${newMode.label}」匹配：找到 ${recomputed.size} 条结果"
         }
         LeanbackToastState.I.showToast(message)
+    }
+
+    /** 切换类型过滤：本地零延迟重算展示列表，不改动 selectedItem/线路状态，焦点留在胶囊上 */
+    fun selectGenre(genre: VodGenre) {
+        if (genre == genreFilter) return
+        // 胶囊已隐藏 0 条类型，这里再兜底一次，避免空列表
+        if (genre != VodGenre.ALL &&
+            matchFilteredList.none { VodGenreClassifier.classify(it) == genre }
+        ) return
+        genreFilter = genre
+        resultList = VodGenreClassifier.filter(matchFilteredList, genre)
+        coroutineScope.launch { runCatching { gridState.scrollToItem(0) } }
     }
 
     fun search(keywordOverride: String? = null) {
@@ -659,6 +716,8 @@ fun LeanbackVodSearchScreen(
         restorePosterKey = null
         resultList = emptyList()
         allAggregated = emptyList()
+        matchFilteredList = emptyList()
+        genreFilter = VodGenre.ALL
         selectedItem = null
         lineList = emptyList()
         hasAutoFocusedResult = false
@@ -706,7 +765,11 @@ fun LeanbackVodSearchScreen(
                     // 保存未过滤全量快照，供模式切换本地零延迟重算；结果按当前匹配模式过滤
                     allAggregated = partial
                     val filtered = buildFilteredList(partial, searchKeyword, matchMode)
-                    resultList = filtered
+                    matchFilteredList = filtered
+                    // 流式增量到达时保持当前类型筛选；该类型数量归零则自动回落「全部」
+                    val resolvedGenre = VodGenreClassifier.resolveSelection(genreFilter, filtered)
+                    if (resolvedGenre != genreFilter) genreFilter = resolvedGenre
+                    resultList = VodGenreClassifier.filter(filtered, resolvedGenre)
 
                     // 增量刷新不能打断用户：选中项按「清洗片名 + 年份」保留，
                     // 右侧线路只追加新到的、不重排已有线路，保证焦点与测速结果都不丢
@@ -1038,6 +1101,8 @@ fun LeanbackVodSearchScreen(
                         restorePosterKey = null
                         resultList = emptyList()
                         allAggregated = emptyList()
+                        matchFilteredList = emptyList()
+                        genreFilter = VodGenre.ALL
                         searchingKeyword = ""
                         hasAutoFocusedResult = false
                         supplementingSearch = false
@@ -1052,6 +1117,7 @@ fun LeanbackVodSearchScreen(
                     text = if (searching) "搜索中…" else "搜索",
                     modifier = Modifier.width(110.dp).height(52.dp),
                     focusRequester = searchButtonFocusRequester,
+                    onDownNavigate = { requestFocusWithRetry(focusBelowTopBar()) },
                     onSelect = { search() },
                 )
                 // 匹配模式两态开关：线路视图下隐藏，避免切换后选中卡片消失破坏当前视图
@@ -1061,6 +1127,7 @@ fun LeanbackVodSearchScreen(
                         modifier = Modifier.width(150.dp).height(52.dp),
                         focusRequester = matchModeFocusRequester,
                         left = searchButtonFocusRequester,
+                        onDownNavigate = { requestFocusWithRetry(focusBelowTopBar()) },
                         onSelect = {
                             val nextMode = if (matchMode == VodSearchMatchMode.STRICT) {
                                 VodSearchMatchMode.CONTAINS
@@ -1117,6 +1184,46 @@ fun LeanbackVodSearchScreen(
                                     } + "）",
                             style = MaterialTheme.typography.titleSmall,
                         )
+                        // 类型过滤胶囊行：实时数量 + 本地零延迟筛选；单一类型时整排隐藏
+                        if (showGenreBar) {
+                            TvLazyRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                contentPadding = PaddingValues(vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                itemsIndexed(genreTabs) { index, tab ->
+                                    LeanbackVodSearchChip(
+                                        text = "${tab.genre.label} (${tab.count})",
+                                        selected = tab.genre == genreFilter,
+                                        focusRequester = genreFocusRequesterOf(tab.genre),
+                                        up = focusTopBarFromGenre(),
+                                        down = firstResultFocusRequester,
+                                        // 首尾胶囊也消费左右键，避免焦点漂出胶囊行
+                                        onUpNavigate = {
+                                            requestFocusWithRetry(focusTopBarFromGenre())
+                                        },
+                                        onDownNavigate = {
+                                            requestFocusWithRetry(firstResultFocusRequester)
+                                        },
+                                        onLeftNavigate = {
+                                            if (index > 0) {
+                                                requestFocusWithRetry(
+                                                    genreFocusRequesterOf(genreTabs[index - 1].genre)
+                                                )
+                                            }
+                                        },
+                                        onRightNavigate = {
+                                            if (index < genreTabs.lastIndex) {
+                                                requestFocusWithRetry(
+                                                    genreFocusRequesterOf(genreTabs[index + 1].genre)
+                                                )
+                                            }
+                                        },
+                                        onSelect = { selectGenre(tab.genre) },
+                                    )
+                                }
+                            }
+                        }
                         TvLazyVerticalGrid(
                             columns = TvGridCells.Fixed(POSTER_WALL_COLUMNS),
                             modifier = Modifier.fillMaxSize(),
@@ -1145,9 +1252,17 @@ fun LeanbackVodSearchScreen(
                                         },
                                         // 「年份 · 电影 / N集」辨识副标题，配合线路数角标
                                         subtitle = item.identityLabel(),
-                                        // 首行按上回到顶部「搜索」按钮，避免焦点被困在海报网格里
+                                        // 首行按上优先回当前选中的类型胶囊，没有胶囊行时回到顶部「搜索」按钮
                                         onUpFromFirstRow = if (index < POSTER_WALL_COLUMNS) {
-                                            { requestFocusWithRetry(searchButtonFocusRequester) }
+                                            {
+                                                if (showGenreBar) {
+                                                    requestFocusWithRetry(
+                                                        genreFocusRequesterOf(genreFilter)
+                                                    )
+                                                } else {
+                                                    requestFocusWithRetry(searchButtonFocusRequester)
+                                                }
+                                            }
                                         } else {
                                             null
                                         },
@@ -1367,12 +1482,15 @@ private fun LeanbackVodSearchChipRow(
 private fun LeanbackVodSearchChip(
     text: String,
     modifier: Modifier = Modifier.heightIn(min = 40.dp),
+    selected: Boolean = false,
     focusRequester: FocusRequester? = null,
     up: FocusRequester? = null,
     down: FocusRequester? = null,
     left: FocusRequester? = null,
     right: FocusRequester? = null,
     onLeftNavigate: (() -> Unit)? = null,
+    onRightNavigate: (() -> Unit)? = null,
+    onUpNavigate: (() -> Unit)? = null,
     onDownNavigate: (() -> Unit)? = null,
     onSelect: () -> Unit = {},
 ) {
@@ -1381,7 +1499,11 @@ private fun LeanbackVodSearchChip(
 
     Box(
         modifier = modifier
-            .background(MaterialTheme.colorScheme.surfaceVariant, shape)
+            .background(
+                if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
+                else MaterialTheme.colorScheme.surfaceVariant,
+                shape,
+            )
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
             .focusProperties {
                 up?.let { this.up = it }
@@ -1393,11 +1515,18 @@ private fun LeanbackVodSearchChip(
             .onPreviewKeyEvent { event ->
                 // 与线路项一致：KeyDown 消费并显式交焦，KeyUp 只消费，避免原生搜索抢先
                 val isLeft = event.key == Key.DirectionLeft && onLeftNavigate != null
+                val isRight = event.key == Key.DirectionRight && onRightNavigate != null
+                val isUp = event.key == Key.DirectionUp && onUpNavigate != null
                 val isDown = event.key == Key.DirectionDown && onDownNavigate != null
                 when {
-                    !isLeft && !isDown -> false
+                    !isLeft && !isRight && !isUp && !isDown -> false
                     event.type == KeyEventType.KeyDown -> {
-                        if (isLeft) onLeftNavigate?.invoke() else onDownNavigate?.invoke()
+                        when {
+                            isLeft -> onLeftNavigate?.invoke()
+                            isRight -> onRightNavigate?.invoke()
+                            isUp -> onUpNavigate?.invoke()
+                            else -> onDownNavigate?.invoke()
+                        }
                         true
                     }
 
@@ -1416,7 +1545,11 @@ private fun LeanbackVodSearchChip(
             text = text,
             style = MaterialTheme.typography.bodyMedium,
             maxLines = 1,
-            color = leanbackFocusedContentColor(isFocused, MaterialTheme.colorScheme.onSurface),
+            color = leanbackFocusedContentColor(
+                isFocused,
+                if (selected) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.onSurface,
+            ),
         )
     }
 }
