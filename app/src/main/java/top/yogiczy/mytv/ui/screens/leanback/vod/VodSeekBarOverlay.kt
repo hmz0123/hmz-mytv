@@ -163,7 +163,7 @@ private fun LeanbackVodShortcutButton(
             }
             .leanbackFocusHighlight(isFocused, shape)
             .focusable()
-            .padding(horizontal = 12.dp, vertical = 7.dp)
+            .padding(horizontal = 10.dp, vertical = 7.dp)
             .handleLeanbackKeyEvents(onSelect = onSelect),
         contentAlignment = Alignment.Center,
     ) {
@@ -195,6 +195,8 @@ fun LeanbackVodPauseBarOverlay(
     request: VodPlaybackRequest,
     speed: Float,
     entryFocusRequester: FocusRequester,
+    isFavorite: Boolean = false,
+    onFavoriteToggle: () -> Unit = {},
     onResume: () -> Unit,
     onOpenEpisodePanel: () -> Unit,
     onPrevEpisode: () -> Unit,
@@ -223,12 +225,14 @@ fun LeanbackVodPauseBarOverlay(
             VodShortcutItem("prev", "上一集", canPrev, onPrevEpisode),
             VodShortcutItem("next", "下一集", canNext, onNextEpisode),
             VodShortcutItem("speed", "倍速 ${formatSpeed(speed)}", true, onCycleSpeed),
+            VodShortcutItem("favorite", if (isFavorite) "已收藏" else "收藏", true, onFavoriteToggle),
         )
     } else {
         listOf(
             VodShortcutItem("resume", "继续播放", true, onResume),
             VodShortcutItem("line", "切换线路", hasAlternativeLine, onSwitchLine),
             VodShortcutItem("speed", "倍速 ${formatSpeed(speed)}", true, onCycleSpeed),
+            VodShortcutItem("favorite", if (isFavorite) "已收藏" else "收藏", true, onFavoriteToggle),
         )
     }
 

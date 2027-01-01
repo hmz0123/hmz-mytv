@@ -54,6 +54,8 @@ object VodHistoryResumePlanner {
             lines = emptyList(),
             episodeIndex = episodeIndex,
             startPositionMs = record.positionMs.coerceAtLeast(0L),
+            // 历史条目本身就是完整收藏载体，播放器可直接切换收藏
+            favoriteItem = item,
         )
     }
 }

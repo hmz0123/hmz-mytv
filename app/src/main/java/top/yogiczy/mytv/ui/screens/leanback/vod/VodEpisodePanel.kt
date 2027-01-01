@@ -7,12 +7,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -60,6 +58,8 @@ private const val VOD_PANEL_EPISODE_COLUMNS = 6
 @Composable
 fun LeanbackVodEpisodePanel(
     request: VodPlaybackRequest,
+    isFavorite: Boolean = false,
+    onFavoriteToggle: () -> Unit = {},
     onEpisodeSelect: (Int) -> Unit = {},
     onRestart: () -> Unit = {},
     onExitVod: () -> Unit = {},
@@ -120,24 +120,30 @@ fun LeanbackVodEpisodePanel(
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 LeanbackActionButton(text = "从头播放本集", onSelect = onRestart)
                 LeanbackActionButton(text = "倍速 ${formatSpeed(speed)}", onSelect = onCycleSpeed)
+                LeanbackActionButton(
+                    text = if (isFavorite) "已收藏" else "收藏",
+                    onSelect = onFavoriteToggle,
+                )
                 LeanbackActionButton(text = "退出点播", onSelect = onExitVod)
                 // 与直播快捷面板共用解码器切换逻辑：绿屏修复，切软解即写持久名单并重建当前地址
                 LeanbackActionButton(
                     text = "解码器：${if (isSoftwareDecode) "软解" else "硬解"}（绿屏修复）",
                     onSelect = onToggleDecoder,
                 )
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(
-                    text = if (request.hasMultipleEpisode) {
-                        "上下键可切换上一集/下一集，返回键关闭面板"
-                    } else {
-                        "当前线路只有一集，返回键关闭面板"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.align(Alignment.CenterVertically),
-                )
             }
+            // 说明文本独立一行，避免与快捷按钮争抢宽度导致按钮被挤出屏幕
+            Text(
+                text = if (request.hasMultipleEpisode) {
+                    "上下键可切换上一集/下一集，返回键关闭面板"
+                } else {
+                    "当前线路只有一集，返回键关闭面板"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth(),
+            )
 
             // 线路切换：当前线路 + 其它候选线路（自动换线时已失败被移出候选的线路不再出现）。
             // 确认键立即换源，换源后继承当前播放进度（由上层统一处理），面板随之关闭。

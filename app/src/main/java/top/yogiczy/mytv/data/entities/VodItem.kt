@@ -187,6 +187,12 @@ data class VodPlaybackRequest(
      * 直接回退详情页重新聚合搜索（由上层消费该标记）
      */
     val fromHistoryDirect: Boolean = false,
+
+    /**
+     * 收藏载体：播放请求对应的完整影片条目（片名/年份/海报/简介/形态）
+     * 播放器暂停栏与选集面板据此写入同一份「我的收藏」，避免从 vodKey 反推字段
+     */
+    val favoriteItem: VodPosterItem? = null,
 ) {
     /** 当前集（无分集时返回一个占位集，保证播放与进度记录有稳定的名字） */
     val currentEpisode: VodEpisode

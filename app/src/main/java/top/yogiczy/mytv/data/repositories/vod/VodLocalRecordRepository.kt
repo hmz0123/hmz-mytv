@@ -3,12 +3,44 @@ package top.yogiczy.mytv.data.repositories.vod
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import top.yogiczy.mytv.data.entities.VodPlaybackProgress
 import top.yogiczy.mytv.data.entities.VodPosterItem
 import top.yogiczy.mytv.ui.utils.SP
+
+/**
+ * 收藏版本号：每次收藏列表写入后递增，供首页/搜索页/详情页/播放器实时订阅
+ * 抽成独立小类，便于在不触碰 Android SP 的单测里验证递增语义
+ */
+internal class FavoriteVersionTracker(initialVersion: Int = 0) {
+    private val _version = MutableStateFlow(initialVersion)
+    val version: StateFlow<Int> = _version.asStateFlow()
+
+    fun bump() {
+        _version.value = _version.value + 1
+    }
+}
+
+/**
+ * 收藏列表切换（纯函数，可单测）：按 [VodPosterItem.uniqueKey] 去重，新增时置顶
+ * @return 新列表 to 操作后是否处于收藏状态
+ */
+internal fun toggleFavoriteList(
+    favoriteList: List<VodPosterItem>,
+    item: VodPosterItem,
+): Pair<List<VodPosterItem>, Boolean> {
+    val exists = favoriteList.any { it.uniqueKey == item.uniqueKey }
+    return if (exists) {
+        favoriteList.filterNot { it.uniqueKey == item.uniqueKey } to false
+    } else {
+        (listOf(item) + favoriteList) to true
+    }
+}
 
 /**
  * 点播本机记录（收藏 / 观看历史 / 播放进度）
@@ -20,6 +52,13 @@ object VodLocalRecordRepository {
         ignoreUnknownKeys = true
         encodeDefaults = true
     }
+
+    /** 收藏版本号：任意一处写入收藏后递增，所有页面据此实时重算收藏状态 */
+    private val favoriteVersionTracker = FavoriteVersionTracker()
+    val favoriteVersion: StateFlow<Int> = favoriteVersionTracker.version
+
+    /** 收藏写入串行化：避免多个页面同时切换时「读-改-写」互相覆盖 */
+    private val favoriteWriteLock = Any()
 
     /** 历史最多保留条数，避免 SP 体积无限增长 */
     private const val MAX_HISTORY_SIZE = 60
@@ -38,23 +77,17 @@ object VodLocalRecordRepository {
      * 收藏 / 取消收藏
      * @return 操作后是否处于收藏状态
      */
-    fun toggleFavorite(item: VodPosterItem): Boolean {
-        val favoriteList = getFavoriteList()
-        val exists = favoriteList.any { it.uniqueKey == item.uniqueKey }
-
-        val newList = if (exists) {
-            favoriteList.filterNot { it.uniqueKey == item.uniqueKey }
-        } else {
-            listOf(item) + favoriteList
-        }
-
+    fun toggleFavorite(item: VodPosterItem): Boolean = synchronized(favoriteWriteLock) {
+        val (newList, added) = toggleFavoriteList(getFavoriteList(), item)
         SP.vodFavoriteListJson = json.encodeToString(newList)
-        return !exists
+        favoriteVersionTracker.bump()
+        added
     }
 
     /** 清空收藏 */
-    fun clearFavorite() {
+    fun clearFavorite() = synchronized(favoriteWriteLock) {
         SP.vodFavoriteListJson = ""
+        favoriteVersionTracker.bump()
     }
 
     /** 观看历史（最近打开在前） */

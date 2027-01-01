@@ -178,11 +178,13 @@ fun LeanbackHomeScreen(
 
     // 收藏/历史记录变更后自增，驱动列表在 IO 线程从 SP 重新读取（不在组合期做 JSON 解析）
     var recordVersion by remember { mutableIntStateOf(0) }
+    // 收藏版本号：播放器/搜索页切换收藏后，首页收藏列表与详情按钮也立即同步
+    val favoriteVersion by VodLocalRecordRepository.favoriteVersion.collectAsState()
     var favoriteList by remember { mutableStateOf(emptyList<VodPosterItem>()) }
     var historyList by remember { mutableStateOf(emptyList<VodPosterItem>()) }
     var isDetailFavorite by remember { mutableStateOf(false) }
 
-    LaunchedEffect(recordVersion) {
+    LaunchedEffect(recordVersion, favoriteVersion) {
         val (favorites, histories) = withContext(Dispatchers.IO) {
             VodLocalRecordRepository.getFavoriteList() to VodLocalRecordRepository.getHistoryList()
         }
@@ -190,7 +192,7 @@ fun LeanbackHomeScreen(
         historyList = histories
     }
 
-    LaunchedEffect(detailItem, recordVersion) {
+    LaunchedEffect(detailItem, recordVersion, favoriteVersion) {
         val item = detailItem
         isDetailFavorite = if (item == null) false else withContext(Dispatchers.IO) {
             runCatching { VodLocalRecordRepository.isFavorite(item) }.getOrDefault(false)

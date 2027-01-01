@@ -291,6 +291,8 @@ fun LeanbackVodDetailScreen(
         lines = lineList,
         // 网盘线路：带上识别结果，播放链路会在起播前拦下并给出授权说明
         pan = line.pan,
+        // 播放器收藏入口需要完整影片条目（片名/年份/海报/简介/形态）
+        favoriteItem = item,
     )
 
     /** 选中一集：有可用进度先询问，否则直接起播 */

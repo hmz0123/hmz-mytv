@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -32,7 +33,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import top.yogiczy.mytv.data.entities.EpgList
 import top.yogiczy.mytv.data.entities.EpgList.Companion.currentProgrammes
 import top.yogiczy.mytv.data.entities.IptvGroupList
@@ -40,6 +43,7 @@ import top.yogiczy.mytv.data.entities.IptvGroupList.Companion.iptvIdx
 import top.yogiczy.mytv.data.entities.IptvGroupList.Companion.iptvList
 import top.yogiczy.mytv.data.entities.VodPlaybackRequest
 import top.yogiczy.mytv.data.repositories.FileCacheRepository
+import top.yogiczy.mytv.data.repositories.vod.VodLocalRecordRepository
 import top.yogiczy.mytv.data.utils.Constants
 import top.yogiczy.mytv.ui.screens.leanback.components.LeanbackConfirmDialog
 import top.yogiczy.mytv.ui.screens.leanback.components.LeanbackVisible
@@ -155,6 +159,38 @@ fun LeanbackMainContent(
             mainContentState.vodSeekInput.isEmpty() &&
             !mainContentState.isVodPanelVisible &&
             !mainContentState.isVodPlaybackFailed
+
+    // 播放器收藏状态：订阅全局收藏版本号，暂停栏/选集面板与详情页实时互通
+    val favoriteVersion by VodLocalRecordRepository.favoriteVersion.collectAsState()
+    var isVodFavorite by remember { mutableStateOf(false) }
+    val favoriteItem = mainContentState.vodRequest.favoriteItem
+    LaunchedEffect(favoriteVersion, favoriteItem?.uniqueKey) {
+        isVodFavorite = if (favoriteItem == null) {
+            false
+        } else {
+            withContext(Dispatchers.IO) {
+                runCatching { VodLocalRecordRepository.isFavorite(favoriteItem) }.getOrDefault(false)
+            }
+        }
+    }
+
+    /** 切换当前播放影片收藏：保持暂停条/选集面板不关闭，仅刷新按钮文案并提示 */
+    fun toggleVodFavorite() {
+        val item = mainContentState.vodRequest.favoriteItem
+        if (item == null) {
+            LeanbackToastState.I.showToast("当前播放内容缺少收藏信息")
+            return
+        }
+        coroutineScope.launch {
+            val added = withContext(Dispatchers.IO) {
+                runCatching { VodLocalRecordRepository.toggleFavorite(item) }.getOrDefault(false)
+            }
+            isVodFavorite = added
+            LeanbackToastState.I.showToast(
+                if (added) "已收藏：${item.name}" else "已取消收藏：${item.name}"
+            )
+        }
+    }
 
     /** 把焦点交回视频根节点（快捷键/暂停按钮栏消失或按返回退出按钮栏时调用） */
     fun refocusVideoRoot() {
@@ -639,6 +675,8 @@ fun LeanbackMainContent(
                         request = mainContentState.vodRequest,
                         speed = mainContentState.vodPlaybackSpeed,
                         entryFocusRequester = pauseBarEntryFocusRequester,
+                        isFavorite = isVodFavorite,
+                        onFavoriteToggle = { toggleVodFavorite() },
                         onResume = {
                             mainContentState.toggleVodPlayback()
                             refocusVideoRoot()
@@ -691,6 +729,8 @@ fun LeanbackMainContent(
         LeanbackVisible({ mainContentState.isVodPlayback && mainContentState.isVodPanelVisible }) {
             LeanbackVodEpisodePanel(
                 request = mainContentState.vodRequest,
+                isFavorite = isVodFavorite,
+                onFavoriteToggle = { toggleVodFavorite() },
                 onEpisodeSelect = { mainContentState.playVodEpisode(it) },
                 onRestart = { mainContentState.restartVodEpisode() },
                 onCycleSpeed = { mainContentState.cycleVodPlaybackSpeed() },

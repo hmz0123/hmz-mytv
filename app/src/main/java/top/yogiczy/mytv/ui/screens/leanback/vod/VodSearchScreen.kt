@@ -32,6 +32,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -105,6 +106,15 @@ import top.yogiczy.mytv.ui.utils.handleLeanbackKeyEvents
 /** 线路去重 key：与 VodMerger 归并阶段的去重口径保持一致 */
 private fun vodLineKey(item: VodItem): String =
     "${item.apiUrl}|${item.apiName}|${item.vodId}|${item.playUrl}"
+
+/** 聚合卡片转收藏载体：保留片名/年份/海报/简介/形态，供搜索页与播放器共用 */
+private fun VodAggregatedItem.toFavoriteItem(): VodPosterItem = VodPosterItem(
+    name = name,
+    year = year,
+    poster = poster,
+    description = description,
+    contentType = contentType,
+)
 
 /** 搜索匹配模式：默认仅同名严格匹配，可手动切换为包含词模糊匹配 */
 private enum class VodSearchMatchMode(val label: String) {
@@ -206,6 +216,20 @@ fun LeanbackVodSearchScreen(
     // 每次新进入搜索页默认仅同名严格匹配；用户可手动切换包含词
     var matchMode by remember { mutableStateOf(VodSearchMatchMode.STRICT) }
     var selectedItem by remember { mutableStateOf<VodAggregatedItem?>(null) }
+    // 收藏版本号：任意页面切换收藏后实时重算当前线路视图按钮文案
+    val favoriteVersion by VodLocalRecordRepository.favoriteVersion.collectAsState()
+    var isLineViewFavorite by remember { mutableStateOf(false) }
+    val lineViewFavoriteItem = selectedItem?.toFavoriteItem()
+    LaunchedEffect(favoriteVersion, lineViewFavoriteItem?.uniqueKey) {
+        val item = lineViewFavoriteItem
+        isLineViewFavorite = if (item == null) {
+            false
+        } else {
+            withContext(Dispatchers.IO) {
+                runCatching { VodLocalRecordRepository.isFavorite(item) }.getOrDefault(false)
+            }
+        }
+    }
     var lineList by remember { mutableStateOf<List<VodLineSpeed>>(emptyList()) }
     var testing by remember { mutableStateOf(false) }
     var playingLine by remember { mutableStateOf(false) }
@@ -238,6 +262,7 @@ fun LeanbackVodSearchScreen(
     val searchButtonFocusRequester = remember { FocusRequester() }
     val matchModeFocusRequester = remember { FocusRequester() }
     val emptySwitchFocusRequester = remember { FocusRequester() }
+    val favoriteFocusRequester = remember { FocusRequester() }
     val firstChipFocusRequester = remember { FocusRequester() }
     val firstResultFocusRequester = remember { FocusRequester() }
     val firstLineFocusRequester = remember { FocusRequester() }
@@ -510,6 +535,19 @@ fun LeanbackVodSearchScreen(
         // 默认按「目标年份 → 正片 → 未知 → 多集剧」四档排序，让正片线路天然排在最前面
         lineList = VodMerger.sortLinesForDisplay(item.lines, item.year).map { VodLineSpeed(item = it) }
         if (focusLines) focusLineList = true
+    }
+
+    /** 切换当前线路视图卡片的收藏状态：只写收藏并提示，不关闭线路视图、不改变焦点 */
+    fun toggleLineViewFavorite() {
+        val item = selectedItem?.toFavoriteItem() ?: return
+        coroutineScope.launch {
+            val added = withContext(Dispatchers.IO) {
+                runCatching { VodLocalRecordRepository.toggleFavorite(item) }.getOrDefault(false)
+            }
+            LeanbackToastState.I.showToast(
+                if (added) "已收藏：${item.name}" else "已取消收藏：${item.name}"
+            )
+        }
     }
 
     /**
@@ -810,6 +848,13 @@ fun LeanbackVodSearchScreen(
         val item = line.item
         val lineLabel = item.apiName.ifBlank { "该线路" }
         val directUrl = sanitizePlayUrl(item.playUrl)
+        // 收藏优先取当前聚合卡片（字段完整）；极端情况下回退到线路条目自身字段
+        val favoriteItem = selectedItem?.toFavoriteItem() ?: VodPosterItem(
+            name = item.name,
+            year = item.year,
+            poster = item.poster,
+            description = item.description,
+        )
         // 仅明确电影/单集才允许直链秒开；剧集或未知形态一律走流式解析补全分集与候选线路
         val canFastDirectPlay = directUrl.isNotBlank() && VodMerger.isExplicitMovieOrSingle(item)
         // 完整链路预算：聚合搜索（15s）+ 详情解析（20s）+ 余量；避免刚搜完就被 15s 外层预算掐断
@@ -828,6 +873,7 @@ fun LeanbackVodSearchScreen(
                     episodeIndex = 0,
                     lines = emptyList(),
                     pan = item.pan,
+                    favoriteItem = favoriteItem,
                 )
             )
         }
@@ -918,6 +964,7 @@ fun LeanbackVodSearchScreen(
                         lines = matchedSnapshot,
                         // 网盘线路：带上识别结果，播放链路会在起播前拦下并给出授权说明
                         pan = matchedLine.pan,
+                        favoriteItem = favoriteItem,
                     )
                 )
             } catch (ex: CancellationException) {
@@ -1035,11 +1082,14 @@ fun LeanbackVodSearchScreen(
                     listState = lineListState,
                     backFocusRequester = lineViewBackFocusRequester,
                     testAllFocusRequester = lineViewTestAllFocusRequester,
+                    favoriteFocusRequester = favoriteFocusRequester,
                     firstLineFocusRequester = firstLineFocusRequester,
                     focusRequesterFor = { key -> lineFocusRequesters.getOrPut(key) { FocusRequester() } },
                     requestFocus = { target -> requestFocusWithRetry(target) },
                     onBack = { backToPosters() },
                     onTestAll = { testAllLines() },
+                    isFavorite = isLineViewFavorite,
+                    onFavoriteToggle = { toggleLineViewFavorite() },
                     onSelectLine = { playLine(it) },
                 )
             } else if (searchStarted) {
@@ -1381,11 +1431,14 @@ private fun LeanbackVodSearchLineView(
     listState: TvLazyListState,
     backFocusRequester: FocusRequester,
     testAllFocusRequester: FocusRequester,
+    favoriteFocusRequester: FocusRequester,
     firstLineFocusRequester: FocusRequester,
     focusRequesterFor: (String) -> FocusRequester = { FocusRequester() },
     requestFocus: (FocusRequester) -> Unit = {},
     onBack: () -> Unit = {},
     onTestAll: () -> Unit = {},
+    isFavorite: Boolean = false,
+    onFavoriteToggle: () -> Unit = {},
     onSelectLine: (VodLineSpeed) -> Unit = {},
 ) {
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1403,17 +1456,29 @@ private fun LeanbackVodSearchLineView(
             LeanbackVodSearchChip(
                 text = if (testing) "测速中…" else "全部测速并排序",
                 focusRequester = testAllFocusRequester,
+                right = favoriteFocusRequester,
                 down = firstLineFocusRequester,
                 left = backFocusRequester,
-                // 返回按钮 ↔ 测速按钮 ↔ 线路列表：三向闭环，焦点落点完全可预测
+                // 返回按钮 ↔ 测速按钮 ↔ 收藏按钮 ↔ 线路列表：焦点落点完全可预测
                 onLeftNavigate = { requestFocus(backFocusRequester) },
                 onDownNavigate = { requestFocus(firstLineFocusRequester) },
                 onSelect = onTestAll,
+            )
+            LeanbackVodSearchChip(
+                text = if (isFavorite) "已收藏" else "收藏",
+                focusRequester = favoriteFocusRequester,
+                left = testAllFocusRequester,
+                down = firstLineFocusRequester,
+                onLeftNavigate = { requestFocus(testAllFocusRequester) },
+                onDownNavigate = { requestFocus(firstLineFocusRequester) },
+                onSelect = onFavoriteToggle,
             )
             Text(
                 text = "《${item.name}》 · ${item.year.ifBlank { "年份未知" }} · 共 ${lineList.size} 条线路",
                 style = MaterialTheme.typography.titleSmall,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
         }
 
