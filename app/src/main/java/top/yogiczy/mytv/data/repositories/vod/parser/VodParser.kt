@@ -44,6 +44,9 @@ interface VodParser {
     /** 解析接口返回数据为点播条目 */
     fun parseVodList(api: VodApi, data: String): List<VodItem>
 
+    /** 解析接口响应里的总页数 pagecount；协议未返回或解析失败时返回 null */
+    fun parseVodPageCount(data: String): Int? = null
+
     companion object {
         /**
          * 解析器注册顺序即格式识别优先级：

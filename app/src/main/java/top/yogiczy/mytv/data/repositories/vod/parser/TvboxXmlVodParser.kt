@@ -48,6 +48,15 @@ class TvboxXmlVodParser : VodParser {
      * 2. 返回 JSON：部分站点会按 UA 或参数降级成 JSON，交给苹果CMS JSON 解析；
      * 3. 返回 HTML/空内容：属于需要 XML 规则引擎的站点，如实上报原因。
      */
+    override fun parseVodPageCount(data: String): Int? {
+        val trimmed = data.trimStart().removePrefix("\uFEFF").trimStart()
+        return if (trimmed.startsWith("{")) {
+            jsonParser.parseVodPageCount(data)
+        } else {
+            xmlParser.parseVodPageCount(data)
+        }
+    }
+
     override fun parseVodList(api: VodApi, data: String): List<VodItem> {
         val trimmed = data.trimStart().removePrefix("\uFEFF").trimStart()
 

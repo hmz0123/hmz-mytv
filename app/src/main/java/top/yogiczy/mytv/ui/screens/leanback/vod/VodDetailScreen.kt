@@ -768,12 +768,14 @@ internal fun LeanbackVodLoadingCard(
         Text(
             text = "耗时构成：① 在已有点播源中聚合搜索（单站点最多 " +
                     "${Constants.VOD_SEARCH_TIMEOUT / 1000} 秒，整体最多 " +
-                    "${Constants.VOD_SEARCH_TOTAL_TIMEOUT / 1000} 秒）；② 再并发拉取前 " +
+                    "${Constants.VOD_SEARCH_TOTAL_TIMEOUT / 1000} 秒；命中不足时自动补搜更多页最多再等 " +
+                    "${Constants.VOD_SEARCH_EXTRA_BUDGET / 1000} 秒）；② 再并发拉取前 " +
                     "${Constants.VOD_DETAIL_MAX_LINE} 条线路的分集（每条最多 " +
-                    "${Constants.VOD_DETAIL_TIMEOUT / 1000} 秒）。线路多或网络弱时接近 20 秒。",
+                    "${Constants.VOD_DETAIL_TIMEOUT / 1000} 秒）。线路多或网络弱时接近 " +
+                    "${(Constants.VOD_SEARCH_TOTAL_TIMEOUT + Constants.VOD_SEARCH_EXTRA_BUDGET + Constants.VOD_DETAIL_TOTAL_BUDGET) / 1000} 秒。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 3,
+            maxLines = 4,
             overflow = TextOverflow.Ellipsis,
         )
 

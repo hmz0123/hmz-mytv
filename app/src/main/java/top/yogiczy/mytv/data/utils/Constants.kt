@@ -179,6 +179,24 @@ object Constants {
     const val VOD_SEARCH_SPIDER_MAX_API = 6
 
     /**
+     * 点播搜索按需智能翻页的补搜总预算（毫秒）
+     * 仅当首轮严格同名/目标年份命中不足时触发，补搜 pg=2、pg=3 独立预算，不触发时零额外耗时
+     */
+    const val VOD_SEARCH_EXTRA_BUDGET = 8000L
+
+    /** 点播搜索按需补搜的最大页码（首轮 pg=1 之后最多补拉 pg=2、pg=3） */
+    const val VOD_SEARCH_PAGING_MAX_PAGE = 3
+
+    /** 点播搜索按需补搜参与站点上限（按首轮优先级取前 N 个满页 HTTP JSON/XML 站点） */
+    const val VOD_SEARCH_PAGING_MAX_SOURCES = 8
+
+    /** 无 pagecount 时单站本页原始条目数达到该值即视为「满页」，可继续翻页 */
+    const val VOD_SEARCH_FULL_PAGE_MIN_ITEMS = 10
+
+    /** 严格同名卡片数量低于该阈值时触发按需补搜 */
+    const val VOD_SEARCH_STRICT_MIN_CARDS = 3
+
+    /**
      * TVBox 多仓最大展开层数（主仓为第 0 层）
      * 限制递归深度，防止仓中套仓无限展开
      */

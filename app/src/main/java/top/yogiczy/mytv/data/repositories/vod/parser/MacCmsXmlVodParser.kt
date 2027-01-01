@@ -57,6 +57,19 @@ class MacCmsXmlVodParser : VodParser {
         return "$base?ac=detail&wd=$encodedKeyword&pg=$page"
     }
 
+    /** XML `<list page="1" pagecount="3">` 里的总页数属性 */
+    private val listPageCountRegex =
+        Regex("<list\\b[^>]*\\bpagecount\\s*=\\s*[\"'](\\d+)[\"']", RegexOption.IGNORE_CASE)
+
+    /**
+     * 解析 XML 响应 `<list pagecount="...">` 的总页数（纯正则，不依赖 Android XmlPullParser，便于单测）
+     * 服务端降级成 JSON 时委托 MacCMS JSON 解析器；缺失/非法/<=0 返回 null
+     */
+    override fun parseVodPageCount(data: String): Int? {
+        if (data.trimStart().startsWith("{")) return MacCmsVodParser().parseVodPageCount(data)
+        return listPageCountRegex.find(data)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 }
+    }
+
     override fun parseVodList(api: VodApi, data: String): List<VodItem> {
         // 服务端有可能把 XML 接口降级成 JSON 输出，按实际内容分流，避免整源搜索全空
         if (data.trimStart().startsWith("{")) {

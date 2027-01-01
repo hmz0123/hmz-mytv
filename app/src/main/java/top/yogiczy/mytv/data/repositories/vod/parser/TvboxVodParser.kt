@@ -99,6 +99,8 @@ class TvboxVodParser : VodParser {
 
     override fun parseVodList(api: VodApi, data: String): List<VodItem> =
         macCmsVodParser.parseVodList(api, data)
+
+    override fun parseVodPageCount(data: String): Int? = macCmsVodParser.parseVodPageCount(data)
 }
 
 /**

@@ -107,6 +107,16 @@ class MacCmsVodParser : VodParser {
         )
     }
 
+    /**
+     * 解析苹果CMS JSON 响应顶层的 pagecount（总页数）
+     * 缺失、非数字或 <=0 时返回 null，交给调用方按「满页条目数」兜底判断
+     */
+    override fun parseVodPageCount(data: String): Int? {
+        if (!data.trimStart().startsWith("{")) return null
+        val root = runCatching { json.parseToJsonElement(data) as? JsonObject }.getOrNull() ?: return null
+        return root.intOrNull("pagecount")?.takeIf { it > 0 }
+    }
+
     override fun parseVodList(api: VodApi, data: String): List<VodItem> {
         // 同一接口可能被服务端切换成 XML 输出，按实际内容分流，避免整源搜索全是空结果
         if (data.trimStart().startsWith("<")) {

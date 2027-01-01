@@ -215,6 +215,8 @@ class TvboxMultiVodParser : VodParser {
     override fun parseVodList(api: VodApi, data: String): List<VodItem> =
         macCmsVodParser.parseVodList(api, data)
 
+    override fun parseVodPageCount(data: String): Int? = macCmsVodParser.parseVodPageCount(data)
+
     /**
      * 从仓条目取出子配置地址
      * 兼容两种常见写法：字符串数组 ["http://..."]，对象数组 [{"name":"仓库1","url":"http://..."}]

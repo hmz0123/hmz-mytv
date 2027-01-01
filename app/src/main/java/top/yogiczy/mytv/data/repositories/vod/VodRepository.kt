@@ -44,6 +44,71 @@ import top.yogiczy.mytv.utils.Logger
 import java.util.concurrent.TimeUnit
 
 /**
+ * 点播聚合搜索按需智能翻页策略（默认关闭：paging = null 时保持原单页行为）
+ *
+ * @param strictKeyword 严格同名匹配关键词，非空才启用补搜
+ * @param targetYear 详情页目标年份，非空时目标年份匹配卡为 0 即触发补搜
+ * @param maxPage 最大页码（首轮 pg=1 之后最多补拉 pg=2..maxPage）
+ */
+data class VodSearchPaging(
+    val strictKeyword: String? = null,
+    val targetYear: String? = null,
+    val maxPage: Int = Constants.VOD_SEARCH_PAGING_MAX_PAGE,
+)
+
+/** 单个搜索接口一页的解析结果：条目 + 总页数 + 本页原始响应条目数 */
+internal data class VodSearchApiPage(
+    val items: List<VodItem>,
+    val pageCount: Int?,
+    val rawItemCount: Int,
+)
+
+/**
+ * 是否需要触发按需补搜（纯函数，可单测）
+ *
+ * - first round 全空不触发（大概率关键词本身无命中，翻页也捞不到）；
+ * - 详情页带了 targetYear：目标年份匹配卡为 0 或严格同名卡不足阈值都触发；
+ * - 搜索页无 targetYear：严格同名卡数量低于 [Constants.VOD_SEARCH_STRICT_MIN_CARDS] 触发。
+ */
+internal fun needsSupplementalSearch(
+    aggregated: List<VodAggregatedItem>,
+    paging: VodSearchPaging,
+): Boolean {
+    val strictKeyword = paging.strictKeyword?.trim().orEmpty()
+    if (strictKeyword.isBlank()) return false
+    if (aggregated.isEmpty()) return false
+
+    val strictCards = aggregated.filter { VodMerger.isStrictTitleMatch(it.name, strictKeyword) }
+    val targetYear = VodMerger.cleanYear(paging.targetYear.orEmpty())
+    if (targetYear.isNotEmpty() && strictCards.none { VodMerger.cleanYear(it.year) == targetYear }) {
+        return true
+    }
+    return strictCards.size < Constants.VOD_SEARCH_STRICT_MIN_CARDS
+}
+
+/**
+ * 是否有下一页可翻（纯函数，可单测）
+ * 有 pagecount 时按 page < pageCount 判断；无 pagecount 时本页原始条目数 >= 满页阈值（10）才继续
+ */
+internal fun canFetchNextSearchPage(currentPage: Int, pageCount: Int?, currentRawItemCount: Int): Boolean =
+    if (pageCount != null) currentPage < pageCount
+    else currentRawItemCount >= Constants.VOD_SEARCH_FULL_PAGE_MIN_ITEMS
+
+/**
+ * 判断翻页结果是否与上一页完全重复（纯函数，可单测）
+ * 按条目身份集合比较：优先 vodId，缺失时回退 片名|年份|播放地址；空页不算重复（由调用方按空页终止）
+ */
+internal fun isSameSearchPage(previous: List<VodItem>, next: List<VodItem>): Boolean {
+    if (previous.isEmpty() || next.isEmpty()) return false
+    fun identity(item: VodItem): String = if (item.vodId.isNotBlank()) {
+        "id:${item.vodId}"
+    } else {
+        "${item.name}|${item.year}|${item.playUrl}"
+    }
+    return previous.map(::identity).toSet() == next.map(::identity).toSet()
+}
+
+/**
  * 点播源获取
  * 复用全局网络闸门（最多 6 路并发）与本地文件缓存，解析全部在 Default 线程执行
  */
@@ -230,12 +295,23 @@ class VodRepository {
         api: VodApi,
         keyword: String,
         page: Int = 1,
-    ): List<VodItem> = withContext(Dispatchers.Default) {
+    ): List<VodItem> = searchVodApiPage(api, keyword, page).items
+
+    /**
+     * 拉取单个接口某一页的搜索结果并附带分页元数据
+     * 原始响应条目数与 pagecount 用于按需智能翻页判定；任何异常静默返回空页，绝不向上抛
+     */
+    private suspend fun searchVodApiPage(
+        api: VodApi,
+        keyword: String,
+        page: Int,
+    ): VodSearchApiPage = withContext(Dispatchers.Default) {
         try {
             // TVBox type=3 第三方 spider（实验性）：不请求 HTTP 接口，走反射桥接层，
             // 该层已做全链路兜底，失败只会返回空列表并标记站点不可用
             if (api.type == VodSourceType.TVBOX_SPIDER) {
-                return@withContext normalizeTitleYear(SpiderVodRepository.search(api, keyword, page))
+                val items = normalizeTitleYear(SpiderVodRepository.search(api, keyword, page))
+                return@withContext VodSearchApiPage(items, pageCount = null, rawItemCount = items.size)
             }
 
             val parser = VodParser.instances.firstOrNull { it.sourceType == api.type }
@@ -243,26 +319,37 @@ class VodRepository {
 
             val sourceData = fetch(parser.buildListUrl(api, keyword, page))
             var itemList = parser.parseVodList(api, sourceData)
+            var rawItemCount = itemList.size
+            var pageCount = parser.parseVodPageCount(sourceData)
 
             // 部分苹果CMS站点的 ac=videolist 搜不到内容或不带播放地址，回退 ac=detail 再试一次；
             // 兜底请求失败时保留主请求的结果，不影响本次搜索
             if (itemList.isEmpty() || itemList.all { it.playUrl.isBlank() }) {
                 parser.buildFallbackListUrl(api, keyword, page)?.let { fallbackUrl ->
-                    itemList = runCatching { parser.parseVodList(api, fetch(fallbackUrl)) }
-                        .getOrNull()?.takeIf { it.isNotEmpty() } ?: itemList
+                    val fallbackData = runCatching { fetch(fallbackUrl) }.getOrNull()
+                    if (fallbackData != null) {
+                        val fallbackItems = runCatching { parser.parseVodList(api, fallbackData) }.getOrNull()
+                        if (fallbackItems != null && fallbackItems.isNotEmpty()) {
+                            itemList = fallbackItems
+                            rawItemCount = fallbackItems.size
+                            pageCount = parser.parseVodPageCount(fallbackData) ?: pageCount
+                        }
+                    }
                 }
             }
 
-            // m3u 类源没有服务端搜索接口，按片名在本地过滤
+            // m3u 类源没有服务端搜索接口，按片名在本地过滤（也不参与服务端翻页）
             val filtered = if (api.type == VodSourceType.M3U) {
                 itemList.filter { it.name.contains(keyword, ignoreCase = true) }
             } else {
                 itemList
             }
-            normalizeTitleYear(filtered)
+            VodSearchApiPage(normalizeTitleYear(filtered), pageCount, rawItemCount)
+        } catch (ex: CancellationException) {
+            throw ex
         } catch (ex: Exception) {
             log.e("点播搜索失败: ${api.url}", ex)
-            emptyList()
+            VodSearchApiPage(emptyList(), pageCount = null, rawItemCount = 0)
         }
     }
 
@@ -374,6 +461,8 @@ class VodRepository {
     fun searchVodListAggregatedFlow(
         keyword: String,
         page: Int = 1,
+        paging: VodSearchPaging? = null,
+        onSupplementalSearchState: ((Boolean) -> Unit)? = null,
     ): Flow<List<VodAggregatedItem>> = channelFlow {
         // 接口列表读取、SP/JSON 解析与命中统计全部切到 IO，调用方可安全在 Main 协程 collect
         withContext(Dispatchers.IO) {
@@ -402,31 +491,59 @@ class VodRepository {
         val mergedItemList = mutableListOf<VodItem>()
         val mergeMutex = Mutex()
         val hitMap = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+        // 每个接口最近一页的元数据（条目/总页数/原始条目数）：按需补搜判定满页与重复页短路用
+        val lastPageByApi = java.util.concurrent.ConcurrentHashMap<String, VodSearchApiPage>()
+        val stoppedSupplementApis =
+            java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>())
 
         // 剩余预算的判定基准：总耗时上限从开始搜索时算起
         val deadline = System.currentTimeMillis() + Constants.VOD_SEARCH_TOTAL_TIMEOUT
 
         /**
-         * 搜索单个接口并把结果并入累积列表
-         * 单接口超时按「无结果」处理；协程取消原样抛出，避免把「换关键词」误判成接口无结果
-         * @param budgetMs 本次允许使用的毫秒数（不超过单接口预算，也不超过总预算剩余）
+         * 拉取单个接口某一页（失败/超时按空页处理；上层取消原样抛出）
          */
-        suspend fun searchOne(api: VodApi, budgetMs: Long) {
-            val itemList = try {
+        suspend fun fetchPage(api: VodApi, pageNum: Int, budgetMs: Long): VodSearchApiPage {
+            return try {
                 if (api.type == VodSourceType.TVBOX_SPIDER) {
                     // spider 走隔离作用域：第三方阻塞调用不响应取消，只等预算，不拖住整条搜索
-                    searchSpiderIsolated(api, searchKeyword, page, budgetMs)
+                    val items = searchSpiderIsolated(api, searchKeyword, pageNum, budgetMs)
+                    VodSearchApiPage(items, pageCount = null, rawItemCount = items.size)
                 } else {
-                    withTimeoutOrNull(budgetMs) { searchVodList(api, searchKeyword, page) }.orEmpty()
+                    withTimeoutOrNull(budgetMs) { searchVodApiPage(api, searchKeyword, pageNum) }
+                        ?: VodSearchApiPage(emptyList(), pageCount = null, rawItemCount = 0)
                 }
             } catch (ex: CancellationException) {
-                // 上层取消（离开界面/换关键词）必须原样抛出，不能当成「该接口无结果」
                 throw ex
             } catch (ex: Exception) {
                 log.e("聚合搜索单接口失败: ${api.url}", ex)
-                emptyList()
+                VodSearchApiPage(emptyList(), pageCount = null, rawItemCount = 0)
             }
+        }
 
+        /**
+         * 搜索单个接口某一页并把结果并入累积列表
+         * 补搜页（isFirstRound=false）返回空页或与上一页完全重复时，标记该站终止翻页并跳过本次合并
+         */
+        suspend fun searchOne(
+            api: VodApi,
+            budgetMs: Long,
+            pageNum: Int,
+            isFirstRound: Boolean,
+        ) {
+            val key = VodSearchApiRanking.keyOf(api)
+            val pageData = fetchPage(api, pageNum, budgetMs)
+            if (!isFirstRound) {
+                val previous = lastPageByApi[key]
+                if (pageData.items.isEmpty() ||
+                    (previous != null && isSameSearchPage(previous.items, pageData.items))
+                ) {
+                    stoppedSupplementApis.add(key)
+                    return
+                }
+            }
+            lastPageByApi[key] = pageData
+
+            val itemList = pageData.items
             // 关键词不含解说意图时，精准剔除「影视解说/速看」短视频条目，避免污染正片卡片
             val filteredList = if (VodMerger.hasExplanationIntent(searchKeyword)) {
                 itemList
@@ -440,7 +557,11 @@ class VodRepository {
                 // 双重拦截之二：入列前逐条复核标题/年份/形态，脏线路不进累积列表、
                 // 不污染命中统计与拼音词库回流
                 val acceptedList = VodMerger.acceptedSubLines(mergedItemList, filteredList)
-                hitMap[VodSearchApiRanking.keyOf(api)] = acceptedList.isNotEmpty()
+                if (acceptedList.isNotEmpty()) {
+                    hitMap[key] = true
+                } else if (isFirstRound) {
+                    hitMap[key] = false
+                }
                 if (acceptedList.isEmpty()) return@withLock
                 mergedItemList.addAll(acceptedList)
                 send(VodMerger.merge(mergedItemList))
@@ -454,19 +575,84 @@ class VodRepository {
                     apiList = httpApiList,
                     concurrency = Constants.VOD_SEARCH_CONCURRENCY,
                     deadline = deadline,
-                    searchOne = { api, budgetMs -> searchOne(api, budgetMs) },
+                    searchOne = { api, budgetMs -> searchOne(api, budgetMs, page, isFirstRound = true) },
                 )
 
                 // spider 车道：只吃 HTTP 车道用剩的预算，逐个串行执行
                 for (api in spiderApiList) {
                     val remain = deadline - System.currentTimeMillis()
                     if (remain <= 0) break
-                    searchOne(api, minOf(Constants.VOD_SEARCH_TIMEOUT, remain))
+                    searchOne(api, minOf(Constants.VOD_SEARCH_TIMEOUT, remain), page, isFirstRound = true)
                 }
             }
         }.onFailure { ex ->
             if (ex is CancellationException) throw ex
             log.e("聚合搜索失败", ex)
+        }
+
+        // 4.5 按需智能翻页补搜：仅严格同名/目标年份命中不足时触发，独立预算，不拖慢日常搜索
+        if (paging != null &&
+            paging.strictKeyword?.trim().orEmpty().isNotBlank() &&
+            page < paging.maxPage &&
+            needsSupplementalSearch(VodMerger.merge(mergedItemList), paging)
+        ) {
+            val eligibleApis = orderedApiList
+                .filter { api ->
+                    api.type != VodSourceType.TVBOX_SPIDER && api.type != VodSourceType.M3U
+                }
+                .filter { api ->
+                    val key = VodSearchApiRanking.keyOf(api)
+                    val meta = lastPageByApi[key] ?: return@filter false
+                    canFetchNextSearchPage(page, meta.pageCount, meta.rawItemCount)
+                }
+                .take(Constants.VOD_SEARCH_PAGING_MAX_SOURCES)
+
+            if (eligibleApis.isNotEmpty()) {
+                var notifiedSupplementStart = false
+                val supplementDeadline = System.currentTimeMillis() + Constants.VOD_SEARCH_EXTRA_BUDGET
+                try {
+                    var currentPage = page + 1
+                    var activeApis = eligibleApis
+                    while (
+                        currentPage <= paging.maxPage &&
+                        activeApis.isNotEmpty() &&
+                        System.currentTimeMillis() < supplementDeadline &&
+                        needsSupplementalSearch(VodMerger.merge(mergedItemList), paging)
+                    ) {
+                        val roundApis = activeApis.filter { api ->
+                            val key = VodSearchApiRanking.keyOf(api)
+                            if (stoppedSupplementApis.contains(key)) return@filter false
+                            val meta = lastPageByApi[key] ?: return@filter false
+                            canFetchNextSearchPage(currentPage - 1, meta.pageCount, meta.rawItemCount)
+                        }
+                        if (roundApis.isEmpty()) break
+                        if (!notifiedSupplementStart) {
+                            notifiedSupplementStart = true
+                            runCatching { onSupplementalSearchState?.invoke(true) }
+                        }
+                        log.i("按需补搜第 $currentPage 页：${roundApis.size} 个站点")
+                        runCatching {
+                            runVodSearchPool(
+                                apiList = roundApis,
+                                concurrency = Constants.VOD_SEARCH_CONCURRENCY,
+                                deadline = supplementDeadline,
+                                searchOne = { api, budgetMs ->
+                                    searchOne(api, budgetMs, currentPage, isFirstRound = false)
+                                },
+                            )
+                        }.onFailure { ex ->
+                            if (ex is CancellationException) throw ex
+                            log.e("按需补搜第 $currentPage 页失败", ex)
+                        }
+                        activeApis = roundApis
+                        currentPage++
+                    }
+                } finally {
+                    if (notifiedSupplementStart) {
+                        runCatching { onSupplementalSearchState?.invoke(false) }
+                    }
+                }
+            }
         }
 
         // 5. 记录命中情况，供下次搜索按命中率优先
@@ -486,9 +672,10 @@ class VodRepository {
     suspend fun searchVodListAggregated(
         keyword: String,
         page: Int = 1,
+        paging: VodSearchPaging? = null,
     ): List<VodAggregatedItem> = withContext(Dispatchers.Default) {
         runCatching {
-            searchVodListAggregatedFlow(keyword, page).lastOrNull().orEmpty()
+            searchVodListAggregatedFlow(keyword, page, paging).lastOrNull().orEmpty()
         }.getOrElse { ex ->
             if (ex is CancellationException) throw ex
             log.e("聚合搜索失败", ex)
@@ -581,7 +768,14 @@ class VodRepository {
         // 1. 先聚合搜索定位影片（复用一次性搜索，这一步是定位目标影片的必经之路）
         // 定位优先级：年份+形态双重匹配 > 形态兼容 > 年份匹配 > 最短片名回退（纯函数见 VodMerger.selectTargetCandidates）
         // 豆瓣电影榜带来的 contentType/year 必须在这里生效，否则同名电视剧卡片会被当成目标
-        val aggregated = searchVodListAggregated(searchKeyword)
+        val aggregated = searchVodListAggregated(
+            keyword = searchKeyword,
+            paging = VodSearchPaging(
+                strictKeyword = searchKeyword,
+                targetYear = year.ifBlank { null },
+                maxPage = Constants.VOD_SEARCH_PAGING_MAX_PAGE,
+            ),
+        )
         val candidateCards = VodMerger.selectTargetCandidates(
             candidates = aggregated,
             keyword = searchKeyword,

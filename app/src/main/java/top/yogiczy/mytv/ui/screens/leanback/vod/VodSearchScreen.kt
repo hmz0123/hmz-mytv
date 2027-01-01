@@ -82,6 +82,7 @@ import top.yogiczy.mytv.data.repositories.vod.VodLineStatus
 import top.yogiczy.mytv.data.repositories.vod.VodLocalRecordRepository
 import top.yogiczy.mytv.data.repositories.vod.VodMerger
 import top.yogiczy.mytv.data.repositories.vod.VodRepository
+import top.yogiczy.mytv.data.repositories.vod.VodSearchPaging
 import top.yogiczy.mytv.data.repositories.vod.VodSearchHistory
 import top.yogiczy.mytv.data.repositories.vod.VodSearchTitleIndex
 import top.yogiczy.mytv.data.repositories.vod.VodSourceRepository
@@ -197,6 +198,8 @@ fun LeanbackVodSearchScreen(
 
     var keyword by remember { mutableStateOf(initialKeyword) }
     var searching by remember { mutableStateOf(false) }
+    // 是否正在按需补搜更多页（严格同名/目标年份命中不足时触发）
+    var supplementingSearch by remember { mutableStateOf(false) }
     var resultList by remember { mutableStateOf<List<VodAggregatedItem>>(emptyList()) }
     // 最近一次未过滤的全量聚合结果：切换匹配模式时本地零延迟重算，不发额外网络请求
     var allAggregated by remember { mutableStateOf<List<VodAggregatedItem>>(emptyList()) }
@@ -609,6 +612,7 @@ fun LeanbackVodSearchScreen(
 
         searchJob?.cancel()
         searching = true
+        supplementingSearch = false
         searchingKeyword = searchKeyword
         searchStarted = true
         lineViewKey = null
@@ -639,7 +643,25 @@ fun LeanbackVodSearchScreen(
             }
 
             try {
-                vodRepository.searchVodListAggregatedFlow(searchKeyword).collect { partial ->
+                val searchPaging = if (matchMode == VodSearchMatchMode.STRICT &&
+                    searchKeyword.any { it.code > 127 }
+                ) {
+                    VodSearchPaging(
+                        strictKeyword = searchKeyword,
+                        maxPage = Constants.VOD_SEARCH_PAGING_MAX_PAGE,
+                    )
+                } else {
+                    null
+                }
+                vodRepository.searchVodListAggregatedFlow(
+                    keyword = searchKeyword,
+                    paging = searchPaging,
+                    onSupplementalSearchState = { active ->
+                        coroutineScope.launch {
+                            if (searchingKeyword == searchKeyword) supplementingSearch = active
+                        }
+                    },
+                ).collect { partial ->
                     rawCount = partial.size
                     // 保存未过滤全量快照，供模式切换本地零延迟重算；结果按当前匹配模式过滤
                     allAggregated = partial
@@ -791,7 +813,9 @@ fun LeanbackVodSearchScreen(
         // 仅明确电影/单集才允许直链秒开；剧集或未知形态一律走流式解析补全分集与候选线路
         val canFastDirectPlay = directUrl.isNotBlank() && VodMerger.isExplicitMovieOrSingle(item)
         // 完整链路预算：聚合搜索（15s）+ 详情解析（20s）+ 余量；避免刚搜完就被 15s 外层预算掐断
-        val overallBudgetMs = Constants.VOD_SEARCH_TOTAL_TIMEOUT + Constants.VOD_DETAIL_TOTAL_BUDGET + 2000L
+        val overallBudgetMs = Constants.VOD_SEARCH_TOTAL_TIMEOUT +
+                Constants.VOD_SEARCH_EXTRA_BUDGET +
+                Constants.VOD_DETAIL_TOTAL_BUDGET + 2000L
         fun playDirect() {
             lineSession?.restoreRequested = true
             playVod(
@@ -966,6 +990,7 @@ fun LeanbackVodSearchScreen(
                         allAggregated = emptyList()
                         searchingKeyword = ""
                         hasAutoFocusedResult = false
+                        supplementingSearch = false
                         selectedItem = null
                         lineList = emptyList()
                         searchJob?.cancel()
@@ -1032,7 +1057,11 @@ fun LeanbackVodSearchScreen(
                     Column(modifier = Modifier.fillMaxSize()) {
                         Text(
                             text = "搜索结果（${resultList.size} 部 · ${matchMode.label}" +
-                                    "${if (searching) "，持续到达中…" else ""}）",
+                                    when {
+                                        supplementingSearch -> "，正在补搜更多结果…"
+                                        searching -> "，持续到达中…"
+                                        else -> ""
+                                    } + "）",
                             style = MaterialTheme.typography.titleSmall,
                         )
                         TvLazyVerticalGrid(
